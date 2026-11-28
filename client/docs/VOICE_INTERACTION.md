@@ -2,7 +2,7 @@
 
 ## 使用
 
-微信开发者工具导入 client，沿用原 project.config.json、服务地址和讯飞配置。
+微信开发者工具导入 client，沿用原 project.config.json 和服务地址。在线语音默认使用微信同声传译，设置页可切换讯飞，重启后生效。预览前确认该 AppID 已添加 WechatSI，且能使用 app.json 中声明的插件版本。真机验证首次隐私授权、麦克风权限和开启域名校验时的动态音频播放。
 设置 → 无障碍模式 → 开启「旁白语音交互」，返回地图即时生效并持久保存。
 该设置独立于「视障模式」（箭头/地图展示）和手机系统旁白，不会开启系统旁白。
 默认关闭以保留原交互。不根据 tap/touch 的形态推测系统是否开启旁白。
@@ -17,7 +17,7 @@
 
 地图页：Touch Adapter（原有全屏手势、底部触摸）/ Accessibility Adapter（原生 button 的 bindtap）。
 VoiceInteraction：两套入口共用 PushToTalk；负责模式切换取消、录音上限、识别超时、后台清理。
-PushToTalk：ASR 生命周期、错误文案、会话代次隔离；复用现有讯飞/Mock ASR、PCM Recorder。
+PushToTalk：ASR 生命周期、错误文案、会话代次隔离。WechatSI 负责录音和识别，讯飞模式使用 PCM Recorder，Mock 模式使用调试文本。
 地图页 handleFinal → IntentService → 原有候选选择/目的地确认 → NavSessionController。
 SpeechQueue：录音前 interrupt；旁白模式输出可访问文本，普通模式继续应用 TTS。
 

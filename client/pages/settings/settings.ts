@@ -6,21 +6,22 @@ import { getScreenReaderVoice, setScreenReaderVoice } from '../../core/a11y/voic
  * - 自检：TTS 播一句、地图重载；
  * - 清缓存：地图摘要/数据（私网阶段小程序接口不鉴权，无令牌）。
  */
-import { DEFAULT_SITE_ID } from '../../config/env';
+import { DEFAULT_SITE_ID, SERVICE_PORT } from '../../config/env';
 import { describeError } from '../../core/http/error-messages';
 import { ApiClientError } from '../../core/http/errors';
 import { appContext } from '../../services/app-context';
-import { currentServiceBaseUrl } from '../../services/service-endpoint';
 import {
-  DISCOVERY_MODE_LABELS,
-  DISCOVERY_MODE_ORDER,
-  type DiscoveryMode,
-} from '../../services/discovery-mode';
+  canConfigureBackendIp,
+  getBackendIpSetting,
+  saveBackendIpSetting,
+  startupServiceBaseUrl,
+} from '../../services/service-endpoint';
 import {
   TTS_SPEED_GEAR_ORDER,
   TTS_SPEED_LABELS,
   type TtsSpeedGear,
 } from '../../services/tts-speed';
+import { VOICE_PROVIDER_LABELS, VOICE_PROVIDERS } from '../../services/voice-provider';
 import { runP0LocalProbe } from '../../services/p0-local-probe';
 import { P0_PROBE_RESULT_LABELS } from '../../services/p0-probe-labels';
 import { createLogger } from '../../utils/logger';
@@ -34,25 +35,6 @@ import {
 import type { DataSource } from '../../config/env';
 
 const log = createLogger('settings');
-
-/** 设置页展示用：未解析成功时明确显示“未连接”，不展示任何编译期地址。 */
-function apiUrlText(): string {
-  return currentServiceBaseUrl() ?? '未连接（服务地址未解析）';
-}
-
-/** 服务发现方式三态的展示数据（写入后重启小程序生效）。 */
-function discoveryModeView(): {
-  discoveryMode: DiscoveryMode;
-  discoveryModeIndex: number;
-  discoveryModeLabel: string;
-} {
-  const mode = appContext.getDiscoveryModeSetting();
-  return {
-    discoveryMode: mode,
-    discoveryModeIndex: Math.max(0, DISCOVERY_MODE_ORDER.indexOf(mode)),
-    discoveryModeLabel: DISCOVERY_MODE_LABELS[mode],
-  };
-}
 
 /** 在线 TTS 语速四档的展示数据（下一句播报即时生效）。 */
 function ttsSpeedView(): {
@@ -68,12 +50,24 @@ function ttsSpeedView(): {
   };
 }
 
+function voiceProviderView() {
+  const provider = appContext.getVoiceProviderSetting();
+  return {
+    voiceProviderIndex: VOICE_PROVIDERS.indexOf(provider),
+    voiceProviderLabel: VOICE_PROVIDER_LABELS[provider],
+  };
+}
+
 Page({
   data: {
     authUserId: '',
     authAccessText: '尚未读取',
     screenReaderVoice: false,
-    apiUrl: apiUrlText(),
+    apiUrl: startupServiceBaseUrl,
+    canConfigureBackendIp,
+    backendPort: SERVICE_PORT,
+    backendIpInput: '',
+    savedBackendIp: '',
     siteId: DEFAULT_SITE_ID,
     dataSource: 'live' as DataSource,
     voiceMock: true,
@@ -85,6 +79,9 @@ Page({
     storageWarning: '',
     ttsEngine: '',
     asrEngine: '',
+    voiceProviderIndex: 0,
+    voiceProviderLabel: VOICE_PROVIDER_LABELS['wechat-si'],
+    voiceProviderOptions: VOICE_PROVIDERS.map((provider) => VOICE_PROVIDER_LABELS[provider]),
     selfTestResult: '',
     /** 地图重载进行中（按钮禁用 + 文案反馈）。 */
     reloading: false,
@@ -113,11 +110,6 @@ Page({
     navArrowSetting: true,
     /** 罗盘朝向偏移（度，-180~180；现场两点法标定，0=不修正）。 */
     headingOffsetText: '0',
-    /** 服务发现方式：自动 / 仅广播 / 仅扫描（默认自动，重启生效）。 */
-    discoveryMode: 'auto' as DiscoveryMode,
-    discoveryModeIndex: 0,
-    discoveryModeLabel: DISCOVERY_MODE_LABELS.auto,
-    discoveryModeOptions: DISCOVERY_MODE_ORDER.map(mode => DISCOVERY_MODE_LABELS[mode]),
     /** 在线 TTS 语速：慢 / 标准 / 快 / 特快（默认标准，下一句播报即时生效）。 */
     ttsSpeedGear: 'normal' as TtsSpeedGear,
     ttsSpeedIndex: TTS_SPEED_GEAR_ORDER.indexOf('normal'),
@@ -151,12 +143,14 @@ Page({
       });
     }
     const dataSource = appContext.dataSource;
-    const ttsEngine = appContext.voiceMock ? 'MockTtsEngine（本地）' : '讯飞超拟人合成（在线）';
-    const asrEngine = appContext.voiceMock ? 'MockAsrEngine（本地）' : '讯飞听写大模型（在线）';
+    const activeProvider = VOICE_PROVIDER_LABELS[appContext.voiceProvider];
+    const ttsEngine = appContext.voiceMock ? 'MockTtsEngine（本地）' : activeProvider;
+    const asrEngine = appContext.voiceMock ? 'MockAsrEngine（本地）' : activeProvider;
     this.setData(
       {
         dataSource,
         voiceMock: appContext.getVoiceMockSetting(),
+        ...voiceProviderView(),
         ttsEngine,
         asrEngine,
         calibrationMode: appContext.calibrationMode,
@@ -172,7 +166,6 @@ Page({
         fullScreenPttSetting: appContext.getFullScreenPttSetting(),
         navArrowSetting: appContext.getNavArrowSetting(),
         headingOffsetText: String(appContext.getHeadingOffsetSetting()),
-        ...discoveryModeView(),
         ...ttsSpeedView(),
       },
       () => this.perf?.mark('onLoad-rendered', 1000),
@@ -232,10 +225,13 @@ Page({
     //（页面 data 字面量仅在模块首次加载时求值，靠 onShow 兜住任意进入时序）
     void this.refreshMapVersion();
     this.refreshDownload();
+    const savedBackendIp = getBackendIpSetting();
     this.setData({
       dataSource: appContext.dataSource,
-      apiUrl: apiUrlText(),
+      backendIpInput: savedBackendIp,
+      savedBackendIp,
       voiceMock: appContext.getVoiceMockSetting(),
+      ...voiceProviderView(),
       mockText: appContext.getMockAsrText() || '带我去图书馆',
       calibrationMode: appContext.calibrationMode,
       calibrationSetting: appContext.getCalibrationModeSetting(),
@@ -250,23 +246,40 @@ Page({
       fullScreenPttSetting: appContext.getFullScreenPttSetting(),
       navArrowSetting: appContext.getNavArrowSetting(),
       headingOffsetText: String(appContext.getHeadingOffsetSetting()),
-      ...discoveryModeView(),
       ...ttsSpeedView(),
     });
     void this.refreshRuntimeConfig(false);
   },
 
-  /** 选择服务发现方式：自动 / 仅广播 / 仅扫描（重启小程序生效）。 */
-  onChangeDiscoveryMode(event: WechatMiniprogram.PickerChange): void {
-    const index = Number(event.detail.value);
-    const mode = DISCOVERY_MODE_ORDER[index] ?? 'auto';
-    try {
-      appContext.setDiscoveryModeSetting(mode);
-      this.setData(discoveryModeView());
-      wx.showToast({ title: '已保存，重启小程序生效', icon: 'none' });
-    } catch (_) {
-      wx.showToast({ title: '设置保存失败，请重试', icon: 'none' });
+  onBackendIpInput(event: WechatMiniprogram.Input): void {
+    this.setData({ backendIpInput: event.detail.value });
+  },
+
+  onSaveBackendIp(): void {
+    const input = this.data.backendIpInput.trim();
+    if (input === '') {
+      wx.showToast({ title: '请输入后端 IPv4 地址', icon: 'none' });
+      return;
     }
+    this.persistBackendIp(input);
+  },
+
+  onResetBackendIp(): void {
+    this.persistBackendIp('');
+  },
+
+  persistBackendIp(ip: string): void {
+    const result = saveBackendIpSetting(ip);
+    if (result === 'invalid') {
+      wx.showToast({ title: '请输入有效的 IPv4 地址', icon: 'none' });
+      return;
+    }
+    if (result === 'storage-error') {
+      wx.showToast({ title: '无法保存到本地，请重试', icon: 'none' });
+      return;
+    }
+    this.setData({ backendIpInput: ip, savedBackendIp: ip });
+    wx.showToast({ title: '已保存，重启小程序生效', icon: 'none' });
   },
 
   /** 选择在线 TTS 语速档位：下一句播报即时生效。 */
@@ -443,19 +456,24 @@ Page({
     });
   },
 
-  /** 语音 mock 开关：关闭后 ASR+TTS 真实调用讯飞（重启小程序生效）。 */
+  /** 模拟语音开关，重启小程序生效。 */
   onChangeVoiceMock(event: WechatMiniprogram.SwitchChange) {
     const on = event.detail.value;
     appContext.setVoiceMockSetting(on);
     this.setData({ voiceMock: on });
-    const ttsEngine = on ? 'MockTtsEngine（本地）' : '讯飞超拟人合成（在线）';
-    const asrEngine = on ? 'MockAsrEngine（本地）' : '讯飞听写大模型（在线）';
-    this.setData({ ttsEngine, asrEngine });
     wx.showToast({
       title: '已保存，重启小程序生效',
       icon: 'none',
       duration: 2500,
     });
+  },
+
+  onChangeVoiceProvider(event: WechatMiniprogram.PickerChange): void {
+    const provider = VOICE_PROVIDERS[Number(event.detail.value)];
+    if (provider === undefined) return;
+    appContext.setVoiceProviderSetting(provider);
+    this.setData(voiceProviderView());
+    wx.showToast({ title: '已保存，重启小程序生效', icon: 'none' });
   },
 
   /** mock 调试：模拟识别文本（受控回显 + 写缓存，重启后 mock 引擎自动恢复）。 */

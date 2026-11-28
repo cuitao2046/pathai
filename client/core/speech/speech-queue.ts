@@ -410,9 +410,10 @@ export class SpeechQueue {
     log.error('[engine-failure]', failed.source, failed.text);
     this.clearStallTimer();
     const pending = this.items;
-    this.items = [];
+    this.items = pending.filter((item) => item.kind === 'clip');
     this.current = null;
     this.engineBroken = true;
+    this.interrupted = true;
     vibrateLong();
     this.notifyUnavailable(failed.text);
     for (const item of pending) {
@@ -420,6 +421,6 @@ export class SpeechQueue {
         this.fallbackText?.(item.text);
       }
     }
-    this.flushIdle('interrupted');
+    this.pump();
   }
 }

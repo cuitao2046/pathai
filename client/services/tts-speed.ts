@@ -1,5 +1,5 @@
 /**
- * 在线 TTS 语速档位（仅讯飞超拟人合成生效；本地固定提示音不受影响）。
+ * 在线 TTS 语速档位。本地固定提示音使用原始语速。
  * 讯飞 speed 参数为 0~100 连续值，50 为默认：数值越大越快。
  * 四档按导航播报的可懂度取值，避免过快导致视障用户听不清短句。
  */
@@ -38,4 +38,8 @@ export function resolveTtsSpeedGear(stored: unknown): TtsSpeedGear {
 
 export function ttsSpeedValue(gear: TtsSpeedGear): number {
   return TTS_SPEED_VALUES[gear] ?? TTS_SPEED_VALUES.normal;
+}
+
+export function ttsPlaybackRate(gear: TtsSpeedGear): number {
+  return { slow: 0.85, normal: 1, fast: 1.2, faster: 1.4 }[gear];
 }

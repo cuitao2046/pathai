@@ -13,7 +13,7 @@ export type DataSource = 'mock' | 'live';
 /** 后端业务 HTTP 端口（与 backend/.local 守护脚本、扫描发现保持同一口径）。 */
 export const SERVICE_PORT = 8000;
 
-/** 后端 API 根地址（不带末尾斜杠）；开发机 WLAN IP，同 WiFi 下真机可访问。 */
+/** 后端默认 API 根地址（不带末尾斜杠）；联调版可在设置页覆盖 IP。 */
 export const API_BASE_URL = `http://192.168.1.28:${SERVICE_PORT}`;
 
 /** HTTP 单播扫描：并发请求数（微信小程序网络并发需保守）。 */
@@ -81,15 +81,16 @@ export const DEBUG_REWRITE_DATA_URL = true;
  * 开发者工具（develop）与体验版（trial）不受限，现场联调照常。
  * 私网阶段小程序接口不鉴权，已无假登录开关；这里只保留数据源与明文 HTTP 检查。
  */
-export function assertReleaseSafety(): void {
-  let envVersion: string;
+export function isReleaseBuild(): boolean {
   try {
-    envVersion = wx.getAccountInfoSync().miniProgram.envVersion ?? '';
+    return wx.getAccountInfoSync().miniProgram.envVersion === 'release';
   } catch {
-    // 环境无法判定（单测/旧基础库）时不阻断
-    return;
+    return false;
   }
-  if (envVersion !== 'release') {
+}
+
+export function assertReleaseSafety(): void {
+  if (!isReleaseBuild()) {
     return;
   }
   const violations: string[] = [];

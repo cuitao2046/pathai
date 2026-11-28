@@ -14,20 +14,21 @@
   </view>
   <view class="section">
     <view class="section-title">联调配置</view>
-    <view class="row"><text class="label">API 地址</text><text user-select>{{apiUrl}}</text></view>
-    <view class="row">
-      <text class="label">服务发现方式</text>
-      <picker
-        mode="selector"
-        range="{{discoveryModeOptions}}"
-        value="{{discoveryModeIndex}}"
-        bindchange="onChangeDiscoveryMode"
-        aria-label="选择服务发现方式"
-      >
-        <view class="picker-value">{{discoveryModeLabel}}</view>
-      </picker>
-    </view>
-    <view class="hint">自动＝缓存探活 → UDP 广播 → 扫描热点网段 172.20.10.0/24（254 个目标）；仅广播/仅扫描只使用指定方式。扫描端口 8000，并发 16、单次超时 1200ms。开发者工具模拟器始终走本机回环。切换后重启小程序生效。</view>
+    <view class="row"><text class="label">本次 API 地址</text><text user-select>{{apiUrl}}</text></view>
+    <block wx:if="{{canConfigureBackendIp}}">
+      <view class="row">
+        <text class="label">后端 IP</text>
+        <input class="mock-input" value="{{backendIpInput}}" placeholder="例如 192.168.1.28"
+          bindinput="onBackendIpInput" confirm-type="done" bindconfirm="onSaveBackendIp"
+          aria-label="后端导航 API 的 IPv4 地址" />
+      </view>
+      <view class="hint">只填 IPv4 地址，使用 HTTP {{backendPort}} 端口。保存到本机，重启小程序后生效。</view>
+      <view class="row"><text class="label">下次启动</text><text user-select>{{savedBackendIp || '默认地址'}}</text></view>
+      <view class="row">
+        <button size="mini" type="primary" bindtap="onSaveBackendIp">保存 IP</button>
+        <button size="mini" bindtap="onResetBackendIp" disabled="{{!savedBackendIp}}">恢复默认</button>
+      </view>
+    </block>
     <view class="row"><text class="label">站点</text><text>{{siteId}}</text></view>
     <view class="row">
       <text class="label">真实信标（live）</text>
@@ -39,7 +40,7 @@
       <text class="label">语音使用 mock（ASR+TTS）</text>
       <switch checked="{{voiceMock}}" bindchange="onChangeVoiceMock" aria-label="切换语音交互是否使用模拟数据" />
     </view>
-    <view class="hint">开启=Mock 引擎（模拟识别文本、无声音）；<text style="color:#b91c1c">关闭=ASR 与 TTS 真实调用讯飞 API</text>（需网络与 socket 合法域名）。切换后重启小程序生效。</view>
+    <view class="hint">开启时使用模拟识别文本。切换后重启小程序生效。</view>
 
     <block wx:if="{{voiceMock}}">
       <view class="row">
@@ -57,6 +58,14 @@
 
     <block wx:if="{{!voiceMock}}">
       <view class="row">
+        <text class="label">语音服务</text>
+        <picker mode="selector" range="{{voiceProviderOptions}}" value="{{voiceProviderIndex}}"
+          bindchange="onChangeVoiceProvider" aria-label="选择语音识别与播报服务">
+          <view class="picker-value">{{voiceProviderLabel}}</view>
+        </picker>
+      </view>
+      <view class="hint">语音识别和动态播报使用同一服务。重启小程序后生效。</view>
+      <view class="row">
         <text class="label">在线语音语速</text>
         <picker
           mode="selector"
@@ -68,7 +77,7 @@
           <view class="picker-value">{{ttsSpeedLabel}}</view>
         </picker>
       </view>
-      <view class="hint">仅讯飞在线合成生效，本地转向/到达提示音不受影响；下一句播报即时生效。慢=40 / 标准=50 / 快=65 / 特快=80（讯飞 speed 0~100，数值越大越快）。</view>
+      <view class="hint">在线语速从下一句动态播报生效。固定提示音使用原始语速。</view>
     </block>
   </view>
 

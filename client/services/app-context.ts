@@ -13,10 +13,12 @@ import { MapService } from '../core/map/map-service';
 import { currentServiceBaseUrl, ensureServiceEndpoint, recoverServiceEndpoint } from './service-endpoint';
 import type { AsrEngine } from '../core/asr/asr-engine';
 import { XfyunAsrEngine } from '../core/asr/xfyun-asr';
+import { WechatSiAsrEngine } from '../core/asr/wechat-si-asr';
 import type { TtsEngine } from '../core/speech/tts-engine';
 import { MockAsrEngine } from '../core/asr/mock-asr';
 import { MockTtsEngine } from '../core/speech/mock-tts';
 import { XfyunTts } from '../core/speech/xfyun-tts';
+import { WechatSiTtsEngine } from '../core/speech/wechat-si-tts';
 import {
   LocalVoice,
   type LocalVoiceClipHandle,
@@ -25,13 +27,14 @@ import { createWssUrlProvider } from '../utils/wss-url';
 import { createLogger } from '../utils/logger';
 import { getString, getJson, setJson, setString } from '../utils/kv';
 import { resolveVoiceMock, VOICE_MOCK_KEY } from './voice-mock';
+import { resolveVoiceProvider, VOICE_PROVIDER_KEY, type VoiceProvider } from './voice-provider';
 import {
   resolveTtsSpeedGear,
+  ttsPlaybackRate,
   ttsSpeedValue,
   TTS_SPEED_KEY,
   type TtsSpeedGear,
 } from './tts-speed';
-import { getDiscoveryMode, setDiscoveryMode, type DiscoveryMode } from './discovery-mode';
 import { TrajectoryRecorder } from '../core/calibration/trajectory-recorder';
 import type { CalibrationRecord } from '../core/calibration/trajectory-recorder';
 
@@ -128,6 +131,7 @@ class AppContext {
   readonly dataSource: DataSource = resolveDataSource();
   /** 语音交互（ASR+TTS）是否用 mock 引擎：独立开关，未设置过则跟随数据源。 */
   readonly voiceMock: boolean = resolveVoiceMock(getJson<boolean>(VOICE_MOCK_KEY), this.dataSource);
+  readonly voiceProvider: VoiceProvider = this.getVoiceProviderSetting();
   /** HTTP 栈与地图服务共用同一运行时地址（启动时由 service-endpoint 解析）。 */
   readonly http = createHttpStack(() => currentServiceBaseUrl(), { wechatLogin: true,
     recovery: { prepare: ensureServiceEndpoint, failed: recoverServiceEndpoint },
@@ -154,7 +158,7 @@ class AppContext {
   private identityInFlight: Promise<ClientIdentity | null> | null = null;
 
   constructor() {
-    log.info('数据源 =', this.dataSource, '语音mock =', this.voiceMock);
+    log.info('数据源 =', this.dataSource, '语音服务 =', this.voiceMock ? 'mock' : this.voiceProvider);
     if (this.voiceMock) {
       // 语音 mock：Mock 引擎联调业务闭环（模拟文本在设置页配置，本地持久化）
       this.ttsInstance = new MockTtsEngine();
@@ -164,6 +168,9 @@ class AppContext {
         mockAsr.nextText = storedText; // 恢复上次设置页配置的模拟识别文本
       }
       this.asrInstance = mockAsr;
+    } else if (this.voiceProvider === 'wechat-si') {
+      this.asrInstance = new WechatSiAsrEngine();
+      this.ttsInstance = new WechatSiTtsEngine(() => ttsPlaybackRate(this.getTtsSpeedGear()));
     } else {
       // 语音真实调用讯飞：wss 直连（签名 URL 由后端签发，密钥留在服务端，
       // 凭据按 provider 缓存 ≤4min）。失败由 PTT/SpeechQueue 既有错误路径承接。
@@ -253,6 +260,14 @@ class AppContext {
     return resolveVoiceMock(getJson<boolean>(VOICE_MOCK_KEY), this.dataSource);
   }
 
+  getVoiceProviderSetting(): VoiceProvider {
+    return resolveVoiceProvider(getJson(VOICE_PROVIDER_KEY));
+  }
+
+  setVoiceProviderSetting(provider: VoiceProvider): void {
+    setJson(VOICE_PROVIDER_KEY, provider);
+  }
+
   /** 设置页：写入在线 TTS 语速档位（下一句播报即时生效）。 */
   setTtsSpeedGear(gear: TtsSpeedGear): void {
     setJson(TTS_SPEED_KEY, gear);
@@ -327,16 +342,6 @@ class AppContext {
   /** 首页/设置页回显：无障碍模式（未设置过返回默认 'a11y'）。 */
   getA11yMode(): A11yMode {
     return getJson<A11yMode>(A11Y_MODE_KEY) === 'normal' ? 'normal' : 'a11y';
-  }
-
-  /** 设置页：写入服务发现方式（重启小程序生效；默认自动）。 */
-  setDiscoveryModeSetting(mode: DiscoveryMode): void {
-    setDiscoveryMode(mode);
-  }
-
-  /** 设置页回显：服务发现方式（未设置过返回 'auto'）。 */
-  getDiscoveryModeSetting(): DiscoveryMode {
-    return getDiscoveryMode();
   }
 
   /** 设置页：写入全屏按住说话开关（仅视障模式生效，即时生效）。 */

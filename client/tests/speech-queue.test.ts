@@ -229,6 +229,22 @@ describe('SpeechQueue 播报队列', () => {
     expect(engine.completed).toEqual(['首条指令']);
   });
 
+  it('plays a queued local safety clip when online synthesis fails', async () => {
+    const playClip = jest.fn().mockResolvedValue(undefined);
+    const onUnavailable = jest.fn();
+    const queue = new SpeechQueue({ engine, onUnavailable, playClip });
+    queue.enqueue('动态安全提示', 'safety');
+    queue.enqueueClip('nav-relocalizing', 'safety');
+    const idle = jest.fn();
+    queue.notifyWhenIdle(idle);
+
+    engine.failCurrent();
+    await tick();
+    expect(onUnavailable).toHaveBeenCalledWith('动态安全提示');
+    expect(playClip).toHaveBeenCalledWith('nav-relocalizing', undefined);
+    expect(idle).toHaveBeenCalledWith('interrupted');
+  });
+
   it('turn 打断正在播的 normal 并丢弃待播 normal', async () => {
     const queue = makeQueue();
     queue.enqueue('提示一');
