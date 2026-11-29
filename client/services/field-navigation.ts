@@ -6,12 +6,11 @@ import { appContext } from './app-context';
 import type { BeaconSample } from '../core/ble/scan-window';
 import { resolveTurnNode } from '../core/nav/turn-haptics';
 
-// Fixed approaches of the four instrumented turns on the T8 route, ordered backwards.
+// Fixed approaches of the two instrumented turns on the T8 route (TI-0054 west turn,
+// TI-0055 south turn), ordered backwards from the turn node.
 const TURN_APPROACHES = {
-  'CP-03': ['F1-TI-0111', 'F1-TI-0013', 'F1-TI-0011'],
-  'CP-04': ['F1-TI-0027', 'F1-TI-0111'],
-  'CP-05': ['F1-TI-0072', 'F1-TI-0028'],
-  'CP-06': ['F1-TI-0054', 'F1-TI-0060'],
+  'CP-03': ['F1-TI-0054', 'F1-TI-0060', 'F1-TI-0007'],
+  'CP-06': ['F1-TI-0055', 'F1-TI-0056', 'F1-TI-0009', 'F1-TI-0057'],
 } as const;
 
 interface TurnReference {

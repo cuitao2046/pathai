@@ -49,14 +49,16 @@ SITE = "school-building-01"
 FIELD_TIMEZONE = timezone(timedelta(hours=8))
 CALIBRATION_DURATION_MS = 120_000
 CALIBRATION_WINDOW_MS = 40_000
-FINGERPRINT_MIN_DURATION_MS = 25_000
+#: 正式 T4 段从 12 s 起达标即停（60 条 RSSI + 3 枚有效信标），短于 12 s 视为过快结束。
+FINGERPRINT_MIN_DURATION_MS = 12_000
+#: 短于 30 s 的完整 T4 段须证明覆盖 ≥3 枚有效信标，避免提前结束掩盖弱覆盖。
 FINGERPRINT_LEGACY_DURATION_MS = 30_000
 #: 重放时的「挂起库」半径：距 ST/T8 测试点过近的 FP 点会被排除，避免精度虚高。
 DEFAULT_SUSPEND_RADIUS_M = 1.5
 #: 导出端分析配置版本（写入导出 manifest，与分析工具版本相互独立）。
 EXPORT_METRIC_VERSION = "1.0"
 ANALYSIS_JUMP_THRESHOLD_M = 3.0
-PLAN_POINT_COUNTS = {"CAL": 12, "ST": 18, "NV": 12, "UT": 1}
+PLAN_POINT_COUNTS = {"CAL": 8, "ST": 8, "NV": 6, "UT": 1}
 PLAN_TASK_LABELS = {"CAL": "T3 参数标定", "ST": "T6 静态对比", "NV": "T8 导航对比",
                     "UT": "T9 反向掉头时效"}
 FILES = {

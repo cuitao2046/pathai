@@ -62,7 +62,10 @@ def test_approval_queue_idempotency_and_export(client, auth_headers):
     assert post("field/plans", plan()).status_code == 200
     assert client.get(f"/api/v1/field/plans?day={DAY}", headers=auth_headers).json()["plans"][0]["planId"] == "plan-FP"
     assert post("field/segments", segment(pointId="outside")).status_code == 422
-    assert post("field/segments", segment(endedAtEpoch=START + 24_990)).status_code == 400
+    assert post("field/segments", segment(
+        endedAtEpoch=START + 11_999,
+        rssi=[dict(t=START + i * 199, beacon="BK-01-001", rssi=-68) for i in range(60)],
+    )).status_code == 400
     assert post("field/segments", segment()).json()["duplicate"] is False
     assert post("field/segments", segment()).json()["duplicate"] is True
     assert post("field/segments", segment(deviceId="other")).status_code == 409
@@ -87,16 +90,17 @@ def test_shorter_fingerprint_window_keeps_sample_and_beacon_requirements(client,
     assert client.post("/api/v1/field/plans", headers=auth_headers, json=plan()).status_code == 200
     beacons = [b.beaconId for b in app.state.map_repository.latest(SITE).pkg.beacons
                if b.major is not None and b.minor is not None][:3]
-    frames = [dict(t=START + 400 * i, beacon=beacons[i % 3], rssi=-65) for i in range(60)]
+    # 12 s 达标即停：60 条样本须落在实际段窗口内
+    frames = [dict(t=START + 199 * i, beacon=beacons[i % 3], rssi=-65) for i in range(60)]
     def upload(duration, rssi):
         return client.post(url, headers=auth_headers, json=segment(endedAtEpoch=START + duration, rssi=rssi))
-    assert upload(24_999, frames).status_code == 400
-    assert upload(25_000, frames[:-1]).status_code == 400
+    assert upload(11_999, frames).status_code == 400
+    assert upload(12_000, frames[:-1]).status_code == 400
     unknown = [{**f, "beacon": "unknown"} if f["beacon"] == beacons[2] else f for f in frames]
-    assert upload(25_000, unknown).status_code == 422
+    assert upload(12_000, unknown).status_code == 422
     invalid = [{**f, "rssi": -110} if f["beacon"] == beacons[2] else f for f in frames]
-    assert upload(25_000, invalid).status_code == 422
-    assert upload(25_000, frames).status_code == 200
+    assert upload(12_000, invalid).status_code == 422
+    assert upload(12_000, frames).status_code == 200
 
 
 def test_t8_publishes_all_route_points_in_map_order(client, app, auth_headers, maps_dir):
@@ -181,7 +185,7 @@ def test_t4_build_lists_current_batch_and_previous_revisions(client, auth_header
         {**plan(), "planId": "t4-first"},
         {**plan(points=[{**point("FP-1-C01"), "x": -59}]), "planId": "t4-revision"},
         {**plan(), "planId": "t4-future", "day": future},
-        plan("NV", [point(f"CP{i}") for i in range(1, 13)]),
+        plan("NV", [point(f"CP{i}") for i in range(1, 7)]),
     ]
     batches = []
     for body in bodies:
@@ -227,7 +231,7 @@ def test_daily_batch_number_is_assigned_once_even_under_concurrent_publication(c
     first = plan()
     rejected = client.post(url, headers=auth_headers, json=plan("CAL"))
     assert rejected.status_code == 400
-    assert rejected.json()["error"]["details"] == {"field": "points", "expected": 12, "actual": 1}
+    assert rejected.json()["error"]["details"] == {"field": "points", "expected": 8, "actual": 1}
     assert "当前已登记 1 个" in rejected.json()["error"]["message"]
     revisions = [{**first, "planId": f"new-{i}", "points": [point(f"FP-{i}")]} for i in (1, 2)]
     with ThreadPoolExecutor(max_workers=4) as workers:
@@ -251,7 +255,7 @@ def test_published_plans_carry_forward_with_collection_day_progress(client, auth
     tomorrow = "2026-11-20"
     fp = post("plans", plan())
     assert fp.status_code == 200
-    st = post("plans", plan("ST", [point(f"ST-{i}") for i in range(18)]))
+    st = post("plans", plan("ST", [point(f"ST-{i}") for i in range(8)]))
     assert st.status_code == 200
     fp_segment = segment()
     st_segment = segment(task="ST", planId="plan-ST", batch=st.json()["batch"], pointId="ST-0", segmentId="st-old")
@@ -356,7 +360,7 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert c["position"] == b["position"]
     assert hit["positionSource"] == "fingerprint" and hit["fallbackReason"] is None
 
-    nv_plan = plan("NV", [point(f"CP{i}") for i in range(1, 13)])
+    nv_plan = plan("NV", [point(f"CP{i}") for i in range(1, 7)])
     nv_published = client.post("/api/v1/field/plans", headers=auth_headers, json=nv_plan)
     assert nv_published.status_code == 200
     start_node = next(n for n in latest.pkg.floors["1"].topology.nodes if n.id == "F1-TR-0016")
@@ -397,7 +401,7 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert replay.status_code == 200, replay.text
     paired = replay.json()
     assert (paired["task"], paired["configId"]) == ("NV", "field-v1")
-    assert paired["missingPointIds"] == [f"CP{i}" for i in range(2, 13)]
+    assert paired["missingPointIds"] == [f"CP{i}" for i in range(2, 7)]
     # 挂起库：与 CP1 真值重合的 FP 点被排除，生产库不改动
     assert (paired["suspendRadiusM"], paired["suspendedFpIds"]) == (1.5, ["FP-TEST"])
     matched = paired["checkpoints"][0]["methods"]["C"]
@@ -412,7 +416,7 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert baseline.json()["suspendedFpIds"] == []
     assert baseline.json()["checkpoints"][0]["methods"]["C"]["errorM"] == 0
 
-    st_points = [point(f"ST-{index:02}") for index in range(18)]
+    st_points = [point(f"ST-{index:02}") for index in range(8)]
     st_plan = plan("ST", st_points)
     st_published = client.post("/api/v1/field/plans", headers=auth_headers, json=st_plan)
     assert st_published.status_code == 200, st_published.text
@@ -539,7 +543,7 @@ def test_raw_collection_feeds_existing_fit_and_library(client, app, auth_headers
         response = client.post(f"/api/v1/field/{route}", headers=auth_headers, json=body)
         assert response.status_code == 200, response.text
         return response.json()
-    cal_points = [point(f"CAL-{i:02}") for i in range(1, 13)]
+    cal_points = [point(f"CAL-{i:02}") for i in range(1, 9)]
     post("plans", plan("CAL", cal_points))
     cal_frames = [
         {**frame, "t": frame["t"] + window * 40_000, "rssi": frame["rssi"] - window * 5}
@@ -560,7 +564,7 @@ def test_raw_collection_feeds_existing_fit_and_library(client, app, auth_headers
     assert lookup.json()["deployable"] is True
     payload = json.loads(next((tmp_path / "calibration" / "samples").glob("*.json")).read_text(encoding="utf-8"))
     assert payload["windowMs"] == 40_000
-    assert sum(len(p["sessions"]) for p in payload["points"]) == 36
+    assert sum(len(p["sessions"]) for p in payload["points"]) == 24
     assert all(len(session["observations"]) == 3 for p in payload["points"] for session in p["sessions"])
     assert [session["observations"][0]["rssiMedian"] for session in payload["points"][1]["sessions"]] == [
         -65, -70, -75,

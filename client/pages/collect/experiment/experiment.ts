@@ -34,7 +34,7 @@ const TABS = [
 ];
 const TASKS = ['CAL', 'FP', 'ST', 'NV', 'UT'] as const;
 const TASK_LABELS = ['T3 参数标定', 'T4 指纹建库', 'T6 静态对比', 'T8 导航与动态对比', 'T9 反向掉头时效'];
-const PLAN_POINT_LIMITS = { CAL: [12, 12], FP: [1, 256], ST: [18, 18], NV: [12, 12], UT: [1, 1] } as const;
+const PLAN_POINT_LIMITS = { CAL: [8, 8], FP: [1, 256], ST: [8, 8], NV: [6, 6], UT: [1, 1] } as const;
 const ACTIONS = ['installed', 'checked', 'issue', 'removed'] as const;
 const ACTION_LABELS = ['贴装', '复核', '异常', '拆除'];
 const RATINGS = ['on_time', 'early', 'late', 'missed'] as const;
