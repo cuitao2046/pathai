@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -222,16 +223,26 @@ def _fake_fit(settings, sample, run_id, out_dir):
     }
 
 
-def _wait_computed(client, run_id: str, timeout_s: float = 10.0) -> dict:
+def _wait_run(client, run_id: str, predicate, timeout_s: float = 10.0) -> dict:
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         resp = client.get(f"/api/v1/calibration/runs/{run_id}")
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        if data["status"] not in ("queued", "computing"):
+        if predicate(data):
             return data
         time.sleep(0.05)
     raise AssertionError("计算任务超时")
+
+
+def _wait_computed(client, run_id: str, timeout_s: float = 10.0) -> dict:
+    return _wait_run(
+        client, run_id, lambda d: d["status"] not in ("queued", "computing"), timeout_s
+    )
+
+
+def _wait_grid_ready(client, run_id: str, timeout_s: float = 10.0) -> dict:
+    return _wait_run(client, run_id, lambda d: d["gridState"] == "ready", timeout_s)
 
 
 def test_readiness_lists_baseline_files(cal_client):
@@ -259,6 +270,7 @@ def test_logdist_compute_is_not_deployable(cal_client):
     assert data["status"] == "computed"
     assert data["result"]["deployable"] is False
     assert data["result"]["applyBlockedReason"]
+    assert data["gridState"] == "not_required"
     assert abs(data["result"]["params"]["rssiAt1mDbm"] - A_TRUE) < 0.3
     assert data["result"]["gridPreview"] is None
 
@@ -307,7 +319,7 @@ def test_static_apply_versions_and_rollback(cal_client, monkeypatch):
             "/api/v1/calibration/runs", json={"sampleId": up.json()["sampleId"]}
         )
         assert run.status_code == 200, run.text
-        data = _wait_computed(cal_client, run.json()["runId"])
+        data = _wait_grid_ready(cal_client, run.json()["runId"])
         assert data["status"] == "computed", data
         assert data["result"]["gridPreview"]["pointCount"] == 10
         return data["runId"]
@@ -360,7 +372,7 @@ def test_static_apply_versions_and_rollback(cal_client, monkeypatch):
     run2 = cal_client.post(
         "/api/v1/calibration/runs", json={"sampleId": up2.json()["sampleId"]}
     )
-    data2 = _wait_computed(cal_client, run2.json()["runId"])
+    data2 = _wait_grid_ready(cal_client, run2.json()["runId"])
     applied2 = cal_client.post(
         f"/api/v1/calibration/runs/{data2['runId']}/apply",
         json={"confirm": True, "expectParamVersion": v1},
@@ -385,6 +397,81 @@ def test_static_apply_versions_and_rollback(cal_client, monkeypatch):
         json={"paramVersion": v1, "confirm": False},
     )
     assert no_confirm.status_code == 400
+
+
+def test_static_fit_lands_before_grid(cal_client, monkeypatch):
+    """两阶段落库：拟合值先返回，网格 pending 时 apply 被拒，网格 ready 后可 apply。"""
+    gate = threading.Event()
+
+    def slow_recompute(settings, *, run_id, params_version, a, n):
+        gate.wait(10)
+        return _fake_recompute(settings, run_id=run_id, params_version=params_version, a=a, n=n)
+
+    monkeypatch.setattr(svc, "_fit_document", _fake_fit)
+    monkeypatch.setattr(svc, "recompute_grid", slow_recompute)
+
+    content = json.dumps(static_sample(), ensure_ascii=False)
+    up = cal_client.post(
+        "/api/v1/calibration/samples",
+        json={"fileName": "static_pending.json", "content": content, "operator": "tester"},
+    )
+    assert up.status_code == 200, up.text
+    run = cal_client.post("/api/v1/calibration/runs", json={"sampleId": up.json()["sampleId"]})
+    assert run.status_code == 200, run.text
+    run_id = run.json()["runId"]
+
+    data = _wait_computed(cal_client, run_id)
+    assert data["status"] == "computed"
+    assert data["gridState"] == "pending"
+    assert data["result"]["params"]["rssiAt1mDbm"] == -55.0
+    assert data["result"]["gridPreview"] is None
+
+    blocked = cal_client.post(
+        f"/api/v1/calibration/runs/{run_id}/apply",
+        json={"confirm": True, "expectParamVersion": None},
+    )
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["code"] == "GRID_NOT_READY"
+
+    gate.set()
+    ready = _wait_grid_ready(cal_client, run_id)
+    assert ready["result"]["gridPreview"]["pointCount"] == 10
+    assert ready["gridError"] is None
+    applied = cal_client.post(
+        f"/api/v1/calibration/runs/{run_id}/apply",
+        json={"confirm": True, "expectParamVersion": None},
+    )
+    assert applied.status_code == 200, applied.text
+
+
+def test_grid_failure_keeps_fitted_params(cal_client, monkeypatch):
+    """网格失败不影响已落库的拟合结果，但 apply 仍被拒且带失败原因。"""
+
+    def boom(settings, *, run_id, params_version, a, n):
+        raise svc.GridRecomputeError("grid_generate_failed", "网格生成失败：boom")
+
+    monkeypatch.setattr(svc, "_fit_document", _fake_fit)
+    monkeypatch.setattr(svc, "recompute_grid", boom)
+
+    content = json.dumps(static_sample(), ensure_ascii=False)
+    up = cal_client.post(
+        "/api/v1/calibration/samples",
+        json={"fileName": "static_gridfail.json", "content": content, "operator": "tester"},
+    )
+    run = cal_client.post("/api/v1/calibration/runs", json={"sampleId": up.json()["sampleId"]})
+    data = _wait_computed(cal_client, run.json()["runId"])
+    assert data["status"] == "computed"
+    assert data["result"]["params"]["rssiAt1mDbm"] == -55.0
+    failed = _wait_run(cal_client, data["runId"], lambda d: d["gridState"] == "failed")
+    assert "boom" in failed["gridError"]
+
+    denied = cal_client.post(
+        f"/api/v1/calibration/runs/{data['runId']}/apply",
+        json={"confirm": True, "expectParamVersion": None},
+    )
+    assert denied.status_code == 409
+    assert denied.json()["error"]["code"] == "GRID_NOT_READY"
+    assert "boom" in denied.json()["error"]["message"]
 
 
 def test_write_requires_admin_session(cal_settings):

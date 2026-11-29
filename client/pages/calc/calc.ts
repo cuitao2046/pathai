@@ -93,6 +93,9 @@ interface RunSummary {
   result: RunResult | null;
   gridVersion: string | null;
   baseGridVersion: string | null;
+  /** 两阶段落库：拟合完成后网格仍在后台重算时为 pending。 */
+  gridState: 'pending' | 'ready' | 'failed' | 'not_required' | null;
+  gridError: string | null;
   errorCode: string | null;
   errorMessage: string | null;
   createdAt: string;
@@ -784,6 +787,16 @@ Page({
       this.setState('computing');
       return;
     }
+    // 两阶段落库：参数先落库，网格后台重算中 → 保持轮询，暂不允许 apply。
+    if (next === 'computed' && run.gridState === 'pending' && run.result !== null) {
+      this.setData({
+        result: buildResultView(run.result),
+        blockedReason: '',
+        gridPreview: null,
+      });
+      this.setState('computing', '参数已算出（可先核对 A/n），网格后台重算中，完成后才能 apply…');
+      return;
+    }
     this.stopPolling();
     if (next === 'stale') {
       this.setState('stale', '服务端已作废本次计算（上传了新样本），请重新计算');
@@ -818,6 +831,12 @@ Page({
     });
     if (next === 'blocked') {
       this.setState('blocked', result.applyBlockedReason ?? '样本 deployable=false，apply 永久禁用');
+      return;
+    }
+    if (run.gridState === 'failed') {
+      // 参数可用但网格缺失：apply 必须成对生效，这里显式禁用（后端同样拒绝）。
+      this.setState('computed', `网格重算失败：${run.gridError ?? '未知原因'}；可重新计算网格，参数暂不可 apply`);
+      this.setData({ canApply: false });
       return;
     }
     this.setState('computed', '请核对 A/n、阈值与网格影响后 apply');

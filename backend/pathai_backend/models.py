@@ -230,6 +230,9 @@ class CalibrationRun(Base):
     grid_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     base_grid_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     grid_staging_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: 网格重算阶段状态：pending（后台重算中）/ ready / failed / not_required（不可部署样本）。
+    grid_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    grid_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at_epoch: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -129,6 +129,9 @@ interface CalibrationRun {
   runId: string;
   status: 'queued' | 'computing' | 'computed' | 'compute_failed' | 'applied' | 'superseded';
   errorMessage?: string;
+  /** 两阶段落库：拟合完成后网格后台重算期间为 pending。 */
+  gridState?: 'pending' | 'ready' | 'failed' | 'not_required' | null;
+  gridError?: string | null;
   result: { deployable: boolean; applyBlockedReason?: string; params: CalibrationParams;
     thresholds: Partial<CalibrationParams> | null; warnings: string[] } | null;
 }
@@ -137,6 +140,13 @@ const CAL_FIELDS = [
   { key: 'residualReliableM', label: '可靠残差（m）' }, { key: 'residualDegradedM', label: '降级残差（m）' },
 ] as const;
 const computingCalibration = (run: CalibrationRun | null): boolean => run?.status === 'queued' || run?.status === 'computing';
+const gridPendingCalibration = (run: CalibrationRun | null): boolean =>
+  run?.status === 'computed' && run.gridState === 'pending';
+const gridFailedCalibration = (run: CalibrationRun | null): boolean =>
+  run?.status === 'computed' && run.gridState === 'failed';
+const applicableCalibration = (run: CalibrationRun | null): boolean =>
+  run?.status === 'computed' && run.result?.deployable === true &&
+  run.gridState !== 'pending' && run.gridState !== 'failed';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const surveyDistances = (p: SurveyPoint): number[] => [p.distanceA, p.distanceB, p.checkA, p.checkB];
 const surveyRank = (p: SurveyPoint): number => p.surveyVersion === 'base' ? 0 : Number(p.surveyVersion?.slice(1) ?? -1);
@@ -168,6 +178,7 @@ Page({
     ratingLabels: RATING_LABELS, ratingIndex: -1, cleared: false, form: {} as Form,
     drafts: 0, surveyPlanRequirement: '', surveyPlanReady: false, surveyPublished: '',
     calPlanId: '', calSampleId: '', calRun: null as CalibrationRun | null, calComputing: false,
+    calGridState: '', calCanApply: false,
     calDefaults: null as CalibrationParams | null, calRows: [] as { label: string; baseline: string; fitted: string }[],
     calMessage: '',
     surveyDisplay: { base: '', baseDistances: '', offset: '', preview: '', version: '', history: [] as string[], canSave: false },
@@ -1398,7 +1409,8 @@ Page({
     if (this.data.calPlanId === planId) return;
     if (this.calTimer !== null) clearTimeout(this.calTimer);
     const sampleId = planId ? String(wx.getStorageSync(this.calibrationKey(planId)) || '') : '';
-    this.setData({ calPlanId: planId, calSampleId: sampleId, calRun: null, calComputing: false, calMessage: '' });
+    this.setData({ calPlanId: planId, calSampleId: sampleId, calRun: null, calComputing: false,
+      calGridState: '', calCanApply: false, calMessage: '' });
     this.updateCalibrationRows();
     if (!planId) return;
     const defaults = appContext.http.client.request<{ defaults: CalibrationParams }>({
@@ -1448,12 +1460,27 @@ Page({
   },
   showCalibrationRun(run: CalibrationRun | null): void {
     const computing = computingCalibration(run);
-    this.setData({ calRun: run, calComputing: computing, calMessage: computing ? '正在拟合参数并计算网格…' :
-      run?.errorMessage || run?.result?.applyBlockedReason || (run?.status === 'applied' ? '标定参数已应用' : '') });
+    const gridPending = gridPendingCalibration(run);
+    this.setData({ calRun: run, calComputing: computing,
+      calGridState: run?.gridState ?? '', calCanApply: applicableCalibration(run),
+      calMessage: this.calibrationMessage(run) });
     this.updateCalibrationRows();
-    if (run && computing) {
-      this.calTimer = setTimeout(() => void this.onRefreshCalibration(run.runId), 1500);
+    if (run && (computing || gridPending)) {
+      this.calTimer = setTimeout(() => void this.onRefreshCalibration(run.runId), computing ? 1500 : 3000);
     }
+  },
+  /** 两阶段落库：拟合值先展示，网格 pending/failed 时说明清楚并推迟 apply。 */
+  calibrationMessage(run: CalibrationRun | null): string {
+    if (computingCalibration(run)) return '正在拟合参数并计算网格…';
+    const params = run?.result?.params;
+    const fitted = params ? `参数已算出（A=${params.rssiAt1mDbm} dBm，n=${params.pathLossN}）` : '参数已算出';
+    if (gridPendingCalibration(run)) return `${fitted}，网格后台重算中，完成后才能应用；可先离开此页稍后刷新。`;
+    if (gridFailedCalibration(run)) return `${fitted}，但网格重算失败：${run?.gridError ?? '未知原因'}。可点「开始计算」重试。`;
+    if (run?.errorMessage) return run.errorMessage;
+    if (run?.result?.applyBlockedReason) return run.result.applyBlockedReason;
+    if (run?.status === 'applied') return '标定参数已应用';
+    if (run?.status === 'computed' && run.result?.deployable) return `${fitted}，网格已就绪，可应用参数。`;
+    return '';
   },
   async onComputeCalibration(): Promise<void> {
     const { calSampleId, busy, calComputing } = this.data;
@@ -1473,7 +1500,7 @@ Page({
   },
   async onApplyCalibration(): Promise<void> {
     const { calRun, busy } = this.data;
-    if (busy || calRun?.status !== 'computed' || !calRun.result?.deployable) return;
+    if (busy || !this.data.calCanApply || !calRun || !calRun.result?.deployable) return;
     this.setData({ busy: true });
     try {
       const current = await appContext.http.client.request<{ paramsVersion: string }>({

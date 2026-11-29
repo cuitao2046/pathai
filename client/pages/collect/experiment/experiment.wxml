@@ -78,13 +78,14 @@
           <text>{{item.label}}</text><text>{{item.baseline}}</text><text>{{item.fitted}}</text>
         </view>
         <view wx:if="{{calMessage}}" class="muted" aria-live="polite">{{calMessage}}</view>
+        <view wx:if="{{calGridState === 'pending'}}" class="muted">参数已算出，网格仍在上限 15 分钟内重算；完成后本页自动刷新，届时可应用。</view>
         <view wx:if="{{calRun.result}}">
           <view wx:for="{{calRun.result.warnings}}" wx:key="*this" class="muted">{{item}}</view>
         </view>
         <button class="secondary" disabled="{{busy || demo || pending || calComputing}}" bindtap="onPrepareCalibration">生成正式标定样本</button>
         <button wx:if="{{calSampleId}}" class="secondary" disabled="{{busy || demo || calComputing}}" bindtap="onComputeCalibration">开始计算</button>
         <button wx:if="{{calSampleId}}" class="secondary" disabled="{{busy || demo}}" bindtap="onRefreshCalibration">刷新结果</button>
-        <button wx:if="{{calRun.status === 'computed' && calRun.result.deployable}}" class="primary" disabled="{{busy || demo}}" bindtap="onApplyCalibration">应用拟合参数与网格</button>
+        <button wx:if="{{calRun.status === 'computed' && calRun.result.deployable}}" class="primary" disabled="{{busy || demo || !calCanApply}}" bindtap="onApplyCalibration">应用拟合参数与网格</button>
       </view>
       <view wx:if="{{summary}}" class="panel result">
         <text selectable>{{summary}}</text>

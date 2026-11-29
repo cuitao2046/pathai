@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from pathai_backend.admin import service as admin_service
 from pathai_backend.body_limit import BodySizeLimitMiddleware
+from pathai_backend import calibration_service
 from pathai_backend.config import LOCAL_ENV, Settings
 from pathai_backend.database import dispose_engine, init_engine, session_scope
 from pathai_backend.errors import install_error_handlers
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # 设备身份持久化在数据库，同一台机器重启后保持不变；仅用于局域网发现。
             with session_scope() as session:
                 app.state.device_id = LocalPairingService.device_id(session)
+                calibration_service.recover_interrupted(session)
             if settings.local_discovery_port:
                 discovery = LocalDiscoveryServer(
                     app.state.local_pairing, settings.local_business_port, settings.local_discovery_port,

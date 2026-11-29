@@ -190,6 +190,8 @@ def _run_summary(run: CalibrationRun) -> dict:
         "result": result,
         "gridVersion": run.grid_version,
         "baseGridVersion": run.base_grid_version,
+        "gridState": run.grid_state,
+        "gridError": run.grid_error,
         "errorCode": run.error_code,
         "errorMessage": run.error_message,
         "createdAt": _epoch_iso(run.created_at_epoch),
@@ -315,7 +317,6 @@ def _result_summary(
     doc: dict,
     *,
     run_id: str,
-    grid: GridRecomputeResult | None,
     blocked_reason: str | None,
 ) -> dict:
     if sample.sample_type == LOGDIST_TYPE:
@@ -352,19 +353,14 @@ def _result_summary(
         "metrics": metrics,
         "warnings": warnings,
         "generatedAt": doc.get("generatedAt"),
+        # 网格后台重算完成后由 _mark_grid_ready 回填（参数先落库，网格不阻塞）。
         "gridPreview": None,
     }
-    if grid is not None:
-        result["gridPreview"] = {
-            "gridVersion": grid.grid_version,
-            "baseGridVersion": grid.base_grid_version,
-            "pointCount": grid.point_count,
-            "collectableCount": grid.collectable_count,
-            "mapVersion": grid.map_version,
-            "elapsedS": grid.elapsed_s,
-        }
     return result
 
+
+#: 网格后台重算兜底超时：超时只把 grid_state 置 failed，不杀线程，晚到的成功仍可覆盖。
+GRID_TIMEOUT_S = 15 * 60
 
 #: 网格重算串行化：全楼 2m/1m 网格生成是 CPU 密集任务，避免并发互相拖慢。
 _GRID_LOCK = threading.Lock()
@@ -435,30 +431,29 @@ def _compute_worker(settings: Settings, run_id: str) -> None:
             if sample.sample_type == LOGDIST_TYPE
             else doc["pathLossExponent"]
         )
-        grid: GridRecomputeResult | None = None
-        if sample.deployable:
-            with _GRID_LOCK:
-                grid = recompute_grid(
-                    settings,
-                    run_id=run_id,
-                    params_version=f"calc-{run_id}",
-                    a=a,
-                    n=n,
-                )
+        # 两阶段落库：参数先出来让现场立刻看到拟合值，网格重算转后台。
         result = _result_summary(
-            sample, doc, run_id=run_id, grid=grid, blocked_reason=blocked_reason
+            sample, doc, run_id=run_id, blocked_reason=blocked_reason
         )
         run.status = "computed"
         run.result_json = json.dumps(result, ensure_ascii=False)
-        run.grid_version = grid.grid_version if grid else None
-        run.base_grid_version = grid.base_grid_version if grid else None
-        run.grid_staging_path = str(grid.staging_dir) if grid else None
+        run.grid_state = "pending" if sample.deployable else "not_required"
         run.updated_at_epoch = _now()
         db.commit()
         audit(db, "calibration_compute", True, {
             "runId": run_id, "sampleId": sample.sample_id, "params": result["params"],
         })
         db.commit()
+        if not sample.deployable:
+            return
+        threading.Thread(
+            target=_grid_watchdog, args=(run_id, GRID_TIMEOUT_S),
+            name=f"calib-grid-wd-{run_id}", daemon=True,
+        ).start()
+        threading.Thread(
+            target=_grid_worker, args=(settings, run_id, a, n),
+            name=f"calib-grid-{run_id}", daemon=True,
+        ).start()
     except GridRecomputeError as exc:
         _fail_run(db, run_id, exc.code, exc.message)
     except CalibrationServiceError as exc:
@@ -467,6 +462,86 @@ def _compute_worker(settings: Settings, run_id: str) -> None:
         _fail_run(db, run_id, "compute_failed", str(exc))
     finally:
         db.close()
+
+
+def _grid_worker(settings: Settings, run_id: str, a: float, n: float) -> None:
+    """后台网格重算：独立 session，成功回填 gridPreview，失败只标记网格。"""
+    from pathai_backend.database import session_scope
+
+    db = session_scope()
+    try:
+        with _GRID_LOCK:
+            grid = recompute_grid(
+                settings,
+                run_id=run_id,
+                params_version=f"calc-{run_id}",
+                a=a,
+                n=n,
+            )
+        _mark_grid_ready(db, run_id, grid)
+    except GridRecomputeError as exc:
+        _mark_grid_failed(db, run_id, exc.code, exc.message)
+    except Exception as exc:  # 后台线程必须吞掉异常并落状态
+        _mark_grid_failed(db, run_id, "grid_failed", str(exc))
+    finally:
+        db.close()
+
+
+def _grid_watchdog(run_id: str, timeout_s: float) -> None:
+    """兜底超时：只把仍 pending 的网格标记失败，不中断计算线程。"""
+    from pathai_backend.database import session_scope
+
+    time.sleep(timeout_s)
+    db = session_scope()
+    try:
+        _mark_grid_failed(
+            db, run_id, "grid_timeout",
+            f"网格后台重算超过 {timeout_s / 60:.0f} 分钟仍未完成；拟合参数已算出，可稍后重新计算",
+        )
+    finally:
+        db.close()
+
+
+def _mark_grid_ready(db, run_id: str, grid: GridRecomputeResult) -> None:
+    db.expire_all()
+    run = db.get(CalibrationRun, run_id)
+    if run is None or run.status not in ("computed", "applied"):
+        return
+    result = json.loads(run.result_json or "{}")
+    result["gridPreview"] = {
+        "gridVersion": grid.grid_version,
+        "baseGridVersion": grid.base_grid_version,
+        "pointCount": grid.point_count,
+        "collectableCount": grid.collectable_count,
+        "mapVersion": grid.map_version,
+        "elapsedS": grid.elapsed_s,
+    }
+    run.result_json = json.dumps(result, ensure_ascii=False)
+    run.grid_version = grid.grid_version
+    run.base_grid_version = grid.base_grid_version
+    run.grid_staging_path = str(grid.staging_dir)
+    run.grid_state = "ready"
+    run.grid_error = None
+    run.updated_at_epoch = _now()
+    db.commit()
+    audit(db, "calibration_grid", True, {
+        "runId": run_id, "gridVersion": grid.grid_version,
+        "points": grid.point_count, "collectable": grid.collectable_count,
+    })
+    db.commit()
+
+
+def _mark_grid_failed(db, run_id: str, code: str, message: str) -> None:
+    db.rollback()
+    run = db.get(CalibrationRun, run_id)
+    if run is None or run.grid_state == "ready":
+        return  # 竞态：网格已成功，忽略迟到的失败
+    run.grid_state = "failed"
+    run.grid_error = message
+    run.updated_at_epoch = _now()
+    db.commit()
+    audit(db, "calibration_grid", False, {"runId": run_id, "error": code})
+    db.commit()
 
 
 def _fail_run(db, run_id: str, code: str, message: str) -> None:
@@ -481,6 +556,28 @@ def _fail_run(db, run_id: str, code: str, message: str) -> None:
     db.commit()
     audit(db, "calibration_compute", False, {"runId": run_id, "error": code})
     db.commit()
+
+
+def recover_interrupted(db) -> None:
+    """服务重启后收尾：后台线程已消失，把残留的进行中状态标记为可重试失败。"""
+    changed = False
+    for run in db.scalars(
+        select(CalibrationRun).where(CalibrationRun.status.in_(("queued", "computing")))
+    ):
+        run.status = "compute_failed"
+        run.error_code = "interrupted"
+        run.error_message = "服务重启导致计算中断，请重新计算（样本已保留，无需重新采集）"
+        run.updated_at_epoch = _now()
+        changed = True
+    for run in db.scalars(
+        select(CalibrationRun).where(CalibrationRun.grid_state == "pending")
+    ):
+        run.grid_state = "failed"
+        run.grid_error = "服务重启导致网格重算中断；拟合参数已算出，请重新计算网格"
+        run.updated_at_epoch = _now()
+        changed = True
+    if changed:
+        db.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -526,6 +623,15 @@ def apply_run(
     sample = db.get(CalibrationSample, run.sample_id)
     if sample is None or not sample.deployable:
         raise CalibrationServiceError("not_deployable", "该样本不可部署，apply 已禁用")
+    # 两阶段落库：参数与网格必须成对生效，网格没算完/失败时不允许 apply。
+    if run.grid_state is not None and run.grid_state != "ready":
+        raise CalibrationServiceError(
+            "grid_not_ready",
+            run.grid_error
+            or ("参数已算出，网格后台重算中，请稍候再应用" if run.grid_state == "pending"
+                else f"网格状态不可 apply：{run.grid_state}"),
+            status_code=409,
+        )
 
     result = json.loads(run.result_json or "{}")
     overlay_src, _manifest_src = _verify_staging(run, result)
