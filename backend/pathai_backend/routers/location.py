@@ -27,6 +27,7 @@ from pathai_backend.location_solver import (
     estimate_location,
 )
 from pathai_backend.map_repository import MapRepository
+from pathai_backend.map_package.schema import MapPackage, PlaceEntry
 from pathai_backend.models import LocationSequence
 from pathai_backend.observation_time import (
     ADVISORY_STALE_AGE_S,
@@ -50,29 +51,49 @@ logger = logging.getLogger(__name__)
 FINGERPRINT_RELIABLE_CONFIDENCE = 0.75
 
 
-def _nearest_area(
-    repo_pkg, x: float, y: float, floor_id: str | None
-):
-    """最近地点（同一楼层内按拓扑节点坐标欧氏距离）。"""
-    if floor_id is None:
+def _ring_contains(ring: object, x: float, y: float) -> bool:
+    if not isinstance(ring, list) or len(ring) < 3 or any(
+        not isinstance(p, list) or len(p) < 2 or not all(isinstance(v, (int, float)) for v in p[:2])
+        for p in ring
+    ):
+        return False
+    inside = False
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        ax, ay = a[:2]
+        bx, by = b[:2]
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            inside = not inside
+    return inside
+
+
+def _matched_area(pkg: MapPackage, x: float, y: float, floor_id: str | None) -> PlaceEntry | None:
+    """只为落在唯一地图空间内的位置报地点，走廊、门厅或重叠几何只报楼层。"""
+    floor = pkg.floors.get(floor_id) if floor_id is not None else None
+    if floor is None or not isinstance(rooms := (floor.geometry.model_extra or {}).get("rooms"), list):
         return None
-    floor = repo_pkg.floors.get(floor_id)
-    if floor is None:
+    containing_ids: list[str] = []
+    for feature in rooms:
+        if not isinstance(feature, dict) or not isinstance(geometry := feature.get("geometry"), dict):
+            continue
+        rings = geometry.get("coordinates")
+        if geometry.get("type") != "Polygon" or not isinstance(rings, list) or not rings:
+            continue
+        exterior, *holes = rings
+        if _ring_contains(exterior, x, y) and not any(_ring_contains(hole, x, y) for hole in holes):
+            props = feature.get("properties") or {}
+            if not isinstance(props, dict):
+                return None
+            if props.get("roomType", props.get("type")) in {"corridor", "lobby", "stair_lobby", "elevator_lobby"}:
+                return None
+            containing_ids.append(props.get("roomId") or feature.get("id", ""))
+    if len(containing_ids) != 1:
         return None
-    coords = {n.id: n.coordinates for n in floor.topology.nodes}
-    best = None
-    best_dist = float("inf")
-    for place in repo_pkg.places:
-        if place.floorId != floor_id:
-            continue
-        node_xy = coords.get(place.nodeId)
-        if node_xy is None:
-            continue
-        dist = ((node_xy[0] - x) ** 2 + (node_xy[1] - y) ** 2) ** 0.5
-        if dist < best_dist:
-            best_dist = dist
-            best = place
-    return best
+    room_id = containing_ids[0]
+    node_ids = {node.id for node in floor.topology.nodes if node.roomId == room_id}
+    return next((
+        place for place in pkg.places
+        if place.floorId == floor_id and (place.placeId == room_id or place.nodeId in node_ids)
+    ), None)
 
 
 def _check_sequence(
@@ -226,8 +247,8 @@ def estimate(
         used_beacon_count = estimate.used_beacon_count
 
     area = (
-        _nearest_area(published.pkg, position.x, position.y, position.floorId)
-        if position is not None
+        _matched_area(published.pkg, position.x, position.y, position.floorId)
+        if position is not None and quality == "reliable"
         else None
     )
 
@@ -263,6 +284,12 @@ def estimate(
         round(residual_db, 3) if residual_db is not None else None,
         None if robust_rssi or fp_match is not None else params.residual_degraded_m, fallback_reason,
     )
+    if position is not None:
+        logger.debug(
+            "location_position request_id=%s estimate_id=%s floor=%s x=%s y=%s matched_area=%s",
+            request_id, estimate_id, position.floorId, position.x, position.y,
+            area.placeId if area is not None else None,
+        )
     return PositionEstimateResponse(
         estimateId=estimate_id,
         sequence=body.sequence,
