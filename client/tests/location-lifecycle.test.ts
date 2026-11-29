@@ -7,10 +7,19 @@ import type { ApiClient } from '../core/http/api-client';
 beforeEach(() => jest.useFakeTimers());
 afterEach(() => { jest.restoreAllMocks(); jest.clearAllTimers(); jest.useRealTimers(); });
 
+/** 三个可解析信标：管线按 resolvedObservations 判定窗口是否够用（下限 3） */
+function threeObservations() {
+  return [
+    { beaconId: 'b1', rssi: -60, observedAtMs: Date.now(), n: 1 },
+    { beaconId: 'b2', rssi: -65, observedAtMs: Date.now(), n: 1 },
+    { beaconId: 'b3', rssi: -70, observedAtMs: Date.now(), n: 1 },
+  ];
+}
+
 test('a request completed after stop cannot deliver a position', async () => {
-  jest.spyOn(ScanWindowAggregator.prototype, 'snapshot').mockReturnValue([
-    { beaconId: 'b', rssi: -60, observedAtMs: Date.now(), n: 1 },
-  ]);
+  jest
+    .spyOn(ScanWindowAggregator.prototype, 'resolvedObservations')
+    .mockReturnValue(threeObservations());
   let complete!: (response: unknown) => void;
   const onEstimate = jest.fn();
   const pipeline = new LocationPipeline({
@@ -46,7 +55,9 @@ test('an old start completion cannot schedule a second loop after restart', asyn
 });
 
 test('concurrent manual ticks share one request and leave one timer', async () => {
-  jest.spyOn(ScanWindowAggregator.prototype, 'snapshot').mockReturnValue([{ beaconId: 'b', rssi: -60, observedAtMs: Date.now(), n: 1 }]);
+  jest
+    .spyOn(ScanWindowAggregator.prototype, 'resolvedObservations')
+    .mockReturnValue(threeObservations());
   let complete!: (response: unknown) => void;
   const request = jest.fn(() => new Promise(resolve => { complete = resolve; }));
   const pipeline = new LocationPipeline({ client: { request } as unknown as ApiClient,
