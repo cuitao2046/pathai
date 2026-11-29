@@ -1076,7 +1076,7 @@ describe('NavSessionController 会话编排', () => {
     expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(1);
   });
 
-  it('状态来回跳：relocalizing 安全音频在冷却窗口内只播一次', async () => {
+  it('安全提示冷却期间仍取消旧方向，恢复后重新播报服务端确认的指令', async () => {
     const h = makeHarness();
     await h.controller.createSession({ placeId: 'p1', name: '图书馆', floorId: '1' }, ORIGIN);
     let updates = 0;
@@ -1103,7 +1103,7 @@ describe('NavSessionController 会话编排', () => {
       options.success({
         statusCode: 200,
         header: {},
-        data: updateResponse({ processedSequence: updates, status: 'active', event: 'instruction' }),
+        data: updateResponse({ processedSequence: updates, instruction: INSTR_1 }),
       });
     };
 
@@ -1112,17 +1112,23 @@ describe('NavSessionController 会话编排', () => {
     try {
       h.controller.handleEstimate(ESTIMATE_RELIABLE);
       await flush();
+      h.tts.hold = true;
+      const beforeRecovery = h.tts.spoken.length;
       h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-2' });
       await flush();
+      expect(h.tts.spoken.slice(beforeRecovery)).toEqual([INSTR_1.text]);
+      const stopCount = h.tts.stopCount;
       h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-3' });
       await flush();
       // recovering → active → recovering：第二次进入不再出声
       expect(h.states).toEqual(['active', 'recovering', 'active', 'recovering']);
       expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(1);
+      expect(h.tts.stopCount).toBe(stopCount + 1);
 
       now += 31_000;
       h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-4' });
       await flush();
+      expect(h.tts.spoken.slice(beforeRecovery)).toEqual([INSTR_1.text, INSTR_1.text]);
       h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-5' });
       await flush();
       // 冷却窗口过期后允许再提示一次

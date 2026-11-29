@@ -834,8 +834,9 @@ export class NavSessionController {
     if (effects.startPipeline && !this.overviewPending) {
       void this.opts.pipeline.startNavigating();
     }
-    if (effects.clearNormal) {
-      this.opts.speech.clearNormal('nav:state-recovering');
+    if (effects.suspendGuidance) {
+      this.tracker.reset(); // 恢复后允许重新播报服务端确认的当前指令，即使 ID 未变
+      this.opts.speech.suspendNavigationGuidance();
     }
   }
 
@@ -891,7 +892,7 @@ export class NavSessionController {
         previousState: this.machine.state, status: resp.data.status, event: resp.data.event,
       };
       if (this.machine.state !== resp.data.status) {
-        log.info('nav_update_state_change', details);
+        log.info('nav_update_state_change', JSON.stringify(details));
       } else {
         log.debug('nav_update_result', details);
       }

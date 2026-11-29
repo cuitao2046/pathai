@@ -82,6 +82,12 @@ function defaultStallTimeout(text: string): number {
 
 const PRIORITY_RANK: Record<SpeechPriority, number> = { safety: 0, turn: 1, normal: 2 };
 
+function isNavigationGuidance(item: QueueItem): boolean {
+  return item.priority !== 'safety' && (
+    item.source.startsWith('nav:') || item.source === 'map:replay'
+  );
+}
+
 export class SpeechQueue {
   private readonly engine: TtsEngine;
   private readonly notifyUnavailable: (lastText: string) => void;
@@ -120,8 +126,7 @@ export class SpeechQueue {
     this.clearStallTimer();
     const current = this.current;
     this.current = null;
-    if (current?.kind === 'clip') this.stopClip?.();
-    else if (current) this.engine.stop();
+    this.stopCurrent(current);
     this.interrupted = true;
     this.flushIdle('interrupted');
   }
@@ -219,15 +224,40 @@ export class SpeechQueue {
   }
 
   /** 打断正在播的项：本地音频片段与云端播报走各自的停止通道。 */
-  private stopCurrent(): void {
-    if (this.current === null) {
+  private stopCurrent(item: QueueItem | null = this.current): void {
+    if (item === null) {
       return;
     }
-    if (this.current.kind === 'clip') {
+    if (item.kind === 'clip') {
       this.stopClip?.();
       return;
     }
     this.engine.stop();
+  }
+
+  /** 暂停导航时清掉方向指令，并取消进行中的合成或播放。 */
+  suspendNavigationGuidance(): void {
+    const dropped = this.items.filter(isNavigationGuidance);
+    this.items = this.items.filter((item) => !isNavigationGuidance(item));
+    const playing = this.current;
+    const stopPlaying = playing !== null && isNavigationGuidance(playing);
+    if (dropped.length === 0 && !stopPlaying) return;
+
+    this.interrupted = true;
+    if (stopPlaying) {
+      this.current = null; // 先隔离迟到的 onPlay、结束回调和错误回调
+      this.clearStallTimer();
+      try {
+        this.stopCurrent(playing);
+      } catch (err) {
+        log.warn('[nav-guidance-stop-failed]', playing.source, err);
+      }
+    }
+    log.info('nav_guidance_suspended', {
+      stopped: stopPlaying ? playing.source : null,
+      dropped: dropped.map((item) => item.source),
+    });
+    this.pump();
   }
 
   /** 清除待播 normal 项（如离开导航场景）；不影响正在播与更高优先级。 */

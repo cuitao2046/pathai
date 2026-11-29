@@ -2387,6 +2387,10 @@ Page({
 
   /** 「再说一遍」：重播上一条播报（不重播本轮过渡话术本身）。 */
   repeatSpeech(previous: string | null): void {
+    if (this.controller?.state === 'recovering') {
+      this.announceVoiceHint('导航已暂停，请停下并留意周围环境。');
+      return;
+    }
     if (previous === null || previous.trim().length === 0) {
       this.announceVoiceHint('暂时没有可重复的播报');
       return;

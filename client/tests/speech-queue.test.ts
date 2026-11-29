@@ -380,6 +380,47 @@ describe('SpeechQueue 播报队列', () => {
     expect(engine.pending).toHaveLength(0); // 转向甲被 clearAll 清除，不再播报
   });
 
+  it('暂停时停止本地转向并丢弃待播方向，保留其它答复', async () => {
+    let finishTurn: (() => void) | undefined;
+    const stopClip = jest.fn();
+    const queue = new SpeechQueue({
+      engine,
+      onUnavailable: jest.fn(),
+      playClip: () => new Promise<void>((resolve) => { finishTurn = resolve; }),
+      stopClip,
+    });
+    queue.enqueueClip('ready2right-turn', 'turn', 'nav:instruction:turn');
+    queue.enqueue('继续直行十米', 'normal', null, 'nav:instruction:continue');
+    queue.enqueue('当前位置查询结果', 'normal', null, 'map:location');
+
+    queue.suspendNavigationGuidance();
+    expect(stopClip).toHaveBeenCalledTimes(1);
+    expect(engine.pending.map(({ text }) => text)).toEqual(['当前位置查询结果']);
+    finishTurn?.(); // 旧片段迟到结束，不影响当前答复
+    await tick();
+    expect(engine.pending.map(({ text }) => text)).toEqual(['当前位置查询结果']);
+    engine.completeCurrent();
+  });
+
+  it('暂停时保留当前安全音频与等待中的安全提示', async () => {
+    const played: string[] = [];
+    const stopClip = jest.fn();
+    const queue = new SpeechQueue({
+      engine,
+      onUnavailable: jest.fn(),
+      playClip: async (clip) => { played.push(clip); },
+      stopClip,
+    });
+    queue.enqueueClip('nav-offline', 'safety', 'nav:offline');
+    queue.enqueueClip('nav-relocalizing', 'safety', 'nav:relocalizing');
+    queue.enqueue('继续直行十米', 'normal', null, 'nav:instruction:continue');
+    queue.suspendNavigationGuidance();
+    await tick();
+    expect(stopClip).not.toHaveBeenCalled();
+    expect(played).toEqual(['nav-offline', 'nav-relocalizing']);
+    expect(engine.pending).toHaveLength(0);
+  });
+
   it('notifyWhenIdle 在队列彻底播完后回调一次（finished）', async () => {
     const queue = makeQueue();
     queue.enqueue('路线概要');

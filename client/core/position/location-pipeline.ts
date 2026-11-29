@@ -319,12 +319,12 @@ export class LocationPipeline {
       requestMs: Math.max(0, nowMs() - requestStartedAt),
     };
     if (estimate.quality === 'unreliable' || estimate.quality === 'lost') {
-      log.info('estimate_unusable', diagnostics);
+      log.info('estimate_unusable', JSON.stringify(diagnostics));
     }
-    log.debug('estimate_sample', {
+    log.debug('estimate_sample', JSON.stringify({
       ...diagnostics, floorHint: body.floorHint, beacons: snapshot,
       ignoredBeaconIds: estimate.ignoredBeaconIds, fallbackReason: estimate.fallbackReason,
-    });
+    }));
     this.lastFloorId = estimate.position?.floorId ?? this.lastFloorId;
     // 质量交给上层：导航只用 trusted 坐标推进，unreliable/lost 仅上报 quality
     this.opts.onEstimate(estimate, {

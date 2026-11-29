@@ -18,8 +18,8 @@ export interface NavAnnouncement {
 export interface NavEffects {
   /** 入队播报（极少用：事件级话术主要由控制器依据响应组装）。 */
   announce?: NavAnnouncement;
-  /** 清空待播 normal（进入 recovering / reroute 接管时）。 */
-  clearNormal?: boolean;
+  /** 进入 recovering 时停止导航方向播报。 */
+  suspendGuidance?: boolean;
   /** 停止定位采集（到达/结束/切后台）。 */
   stopPipeline?: boolean;
   /** 重启定位采集（恢复 active / 回前台校验通过）。 */
@@ -84,9 +84,10 @@ export class NavStateMachine {
       return {}; // 终态拒更新
     }
     if (status === 'recovering') {
+      const enteringRecovery = this.stateValue !== 'recovering';
       this.stateValue = 'recovering';
       // 不停止采集：必须继续扫描，服务端收到新的可信位置后才能回到 active
-      return { clearNormal: true };
+      return enteringRecovery ? { suspendGuidance: true } : {};
     }
     if (status === 'active') {
       const resume = this.stateValue === 'recovering';
@@ -109,8 +110,9 @@ export class NavStateMachine {
       this.stateValue = status;
       return { stopPipeline: true };
     }
+    const enteringRecovery = status === 'recovering' && this.stateValue !== 'recovering';
     this.stateValue = status;
-    return {};
+    return enteringRecovery ? { suspendGuidance: true } : {};
   }
 
   private onBackground(): NavEffects {

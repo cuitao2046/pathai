@@ -19,13 +19,14 @@ describe('NavStateMachine 状态迁移表', () => {
     expect(m.state).toBe('idle');
   });
 
-  it('active + recovering → recovering：clearNormal（保留采集以等待恢复）', () => {
+  it('进入 recovering 时暂停方向播报，继续采集且后续弱定位不重复暂停', () => {
     const m = new NavStateMachine();
     m.handle({ type: 'SESSION_CREATED', status: 'active' });
     expect(m.handle({ type: 'UPDATE_RESULT', status: 'recovering', event: 'relocalizing' })).toEqual({
-      clearNormal: true,
+      suspendGuidance: true,
     });
     expect(m.state).toBe('recovering');
+    expect(m.handle({ type: 'UPDATE_RESULT', status: 'recovering', event: 'relocalizing' })).toEqual({});
   });
 
   it('recovering + active → active：startPipeline（重新定位成功恢复）', () => {
@@ -119,7 +120,7 @@ describe('NavStateMachine 状态迁移表', () => {
   it('QUERY_STATUS 非 active/recovering 状态同步（recovering 保持等待）', () => {
     const m = new NavStateMachine();
     m.handle({ type: 'SESSION_CREATED', status: 'active' });
-    expect(m.handle({ type: 'QUERY_STATUS', status: 'recovering' })).toEqual({});
+    expect(m.handle({ type: 'QUERY_STATUS', status: 'recovering' })).toEqual({ suspendGuidance: true });
     expect(m.state).toBe('recovering');
   });
 
