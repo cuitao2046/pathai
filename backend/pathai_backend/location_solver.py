@@ -50,6 +50,8 @@ MAX_RANGE_M = 12.0
 # 实验版门槛，使用 dB 域留出走测验证后再调整。
 ROBUST_RSSI_VERSION = "location-rssi-robust-0.1"
 _RSSI_HUBER_DELTA_DB = 2.5
+#: inlier 门限。实测放到 6 dB 会把单枚异常强信标吸收进拟合、离群剔除失效，
+#: 故保持 4 dB；现场「3/6 inlier 被判无法定位」的问题改由下方「只按 inlier 数量判定」解决。
 _RSSI_INLIER_LIMIT_DB = 4.0
 _RSSI_RELIABLE_RMS_DB = 3.0
 _RSSI_MAX_GDOP = 6.0
@@ -385,29 +387,30 @@ def _fit_rssi(
             seed = _solve_least_squares(anchors[:i] + anchors[i + 1:], ranges[:i] + ranges[i + 1:])
             if seed is not None:
                 seeds.append(seed)
-    point = min(seeds, key=lambda seed: evaluate(seed)[0])
-
-    for _ in range(_GN_MAX_ITERATIONS):
-        loss, normal, grad = evaluate(point, linearize=True)
-        step = _solve3(normal, [-v for v in grad])
-        if step is None:
-            return None
-        step_norm = math.hypot(*step)
-        if step_norm <= _GN_STEP_TOLERANCE_M:
-            return point
-        scale = min(1.0, _GN_MAX_STEP_M / step_norm)
-        for _ in range(12):
-            trial = (
-                point[0] + scale * step[0],
-                point[1] + scale * step[1],
-                point[2] + scale * step[2],
-            )
-            if evaluate(trial)[0] < loss:
-                point = trial
+    for seed in sorted(set(seeds), key=lambda seed: (evaluate(seed)[0], seed)):
+        point = seed
+        for _ in range(_GN_MAX_ITERATIONS):
+            loss, normal, grad = evaluate(point, linearize=True)
+            step = _solve3(normal, [-v for v in grad])
+            if step is None:
                 break
-            scale /= 2
-        else:
-            return None
+            step_norm = math.hypot(*step)
+            if step_norm <= _GN_STEP_TOLERANCE_M:
+                return point
+            scale = min(1.0, _GN_MAX_STEP_M / step_norm)
+            for _ in range(12):
+                trial = (
+                    point[0] + scale * step[0],
+                    point[1] + scale * step[1],
+                    point[2] + scale * step[2],
+                )
+                if evaluate(trial)[0] < loss:
+                    point = trial
+                    break
+                scale /= 2
+            else:
+                # 截断损失可在当前初值下遇到平台。试下一初值，收敛结果仍须通过质量门槛。
+                break
     return None
 
 
@@ -422,7 +425,7 @@ def _estimate_robust_rssi(
     if point is None:
         return LocationEstimate(
             None, None, floor_id, LocationQuality.LOST, 0.0, tuple(sorted(ignored)),
-            len(candidates), excluded_counts, failure_reason="solver_failed",
+            0, excluded_counts, failure_reason="solver_failed",
         )
 
     inliers: list[tuple[float, float]] = []
@@ -441,7 +444,10 @@ def _estimate_robust_rssi(
 
     reason = None
     gdop = math.inf
-    if len(inliers) < MIN_BEACONS_FOR_TRILATERATION or len(inliers) * 2 <= len(candidates):
+    # 只按 inlier 绝对数量判定。真实走廊中远场/穿墙观测常被判离群，
+    # 若再要求 inlier 过半，会把「3 枚自洽观测」误判为无法定位
+    # （现场 2026-11-29 12:48 出现 6 枚 3 inlier、RMS 0.014 dB 仍被拒）。
+    if len(inliers) < MIN_BEACONS_FOR_TRILATERATION:
         reason = "insufficient_rssi_inliers"
     else:
         # 共线锚点可能出现镜像解，即使该点的局部 GDOP 有限。
@@ -518,7 +524,13 @@ def estimate_location(
         )
 
     if robust_rssi and target_floor is not None and len(candidates) >= MIN_BEACONS_FOR_TRILATERATION:
-        return _estimate_robust_rssi(candidates, target_floor, ignored, excluded_counts, params)
+        robust_estimate = _estimate_robust_rssi(
+            candidates, target_floor, ignored, excluded_counts, params
+        )
+        # 稳健拟合无解时回退非稳健三点解算：现场 4 枚信标曾触发 solver_failed，
+        # 而非稳健路径可给出可用解；几何/残差门槛仍由非稳健路径把关。
+        if robust_estimate.failure_reason != "solver_failed":
+            return robust_estimate
 
     # 观测门控：优先只用 12 m 内的近场观测（远场误差 ≥35% 且易穿墙）；
     # 近场不足 3 枚时退回全量，由 1/d² 加权抑制远场影响（稀疏区仍可给解）。

@@ -351,11 +351,92 @@ class TestTrilateration:
         body = _estimate(client, auth_headers, [(BK_A[0], -60)])
         assert body["headingDeg"] is None
 
-    def test_matched_area_nearest_place(self, client, auth_headers, rich_maps):
+    def test_matched_area_is_unset_outside_named_room(self, client, auth_headers, rich_maps):
         obs = _obs_at_expect_p()
         body = _estimate(client, auth_headers, obs)
-        assert body["matchedArea"] is not None
-        assert set(body["matchedArea"].keys()) == {"placeId", "name"}
+        assert body["quality"] == "reliable"
+        assert body["matchedArea"] is None
+
+    def test_matched_area_uses_the_room_polygon(self):
+        from pathai_backend.map_package.schema import MapPackage
+        from pathai_backend.routers.location import _matched_area
+
+        pkg = MapPackage.model_validate_json((MAPS_DATA_DIR / f"{SAMPLE}.json").read_bytes())
+        area = _matched_area(pkg, -82.20791, -13.21672, "1")
+        assert area is not None and area.placeId == "F1-RM-0002"
+        assert _matched_area(pkg, -59.114, -12.344, "1") is None
+
+    def test_robust_rssi_retries_after_a_poor_initial_fit(self):
+        from pathai_backend.location_solver import BeaconInput, LocationParams, estimate_location
+        from pathai_backend.map_package.schema import MapPackage
+
+        pkg = MapPackage.model_validate_json((MAPS_DATA_DIR / "2026-11-28.2.json").read_bytes())
+        # 模拟走廊点上的 RSSI 扰动。最低初始损失的候选在旧版会陷入平台。
+        observations = [
+            BeaconInput("BK-01-014", -72), BeaconInput("BK-Q-F1-011", -76),
+            BeaconInput("BK-01-002", -76), BeaconInput("BK-Q-F1-010", -86),
+            BeaconInput("BK-01-022", -86), BeaconInput("BK-01-008", -86),
+            BeaconInput("BK-01-009", -89),
+        ]
+        params = LocationParams(rssi_at_1m=-66, path_loss_n=2.37)
+        result = estimate_location(pkg, observations, "1", params, robust_rssi=True)
+        assert result.quality.value == "reliable"
+        assert result.used_beacon_count == 6
+        assert result.x is not None and result.y is not None
+        assert math.dist((result.x, result.y), (-59.114, -12.344)) < 2
+
+    def test_robust_rssi_accepts_minority_inliers(self, monkeypatch):
+        """现场回归：6 枚观测只有 3 枚 inlier 时仍应给坐标。
+
+        旧版「inlier 数 ×2 ≤ 总数」一票否决会把 3/6 的可用解判为 lost，
+        2026-11-29 12:48 现场复现（submitted=6 used=3 residual_db=0.014）。
+        """
+        from pathai_backend import location_solver
+        from pathai_backend.location_solver import BeaconInput, LocationParams, estimate_location
+        from pathai_backend.map_package.schema import MapPackage
+
+        pkg = MapPackage.model_validate_json((MAPS_DATA_DIR / "2026-11-28.2.json").read_bytes())
+        params = LocationParams(rssi_at_1m=-66, path_loss_n=2.37)
+        truth = (EXPECT_P[0], EXPECT_P[1], PHONE_HEIGHT_M)
+        monkeypatch.setattr(location_solver, "_fit_rssi", lambda candidates, params: truth)
+        anchors = sorted(
+            (b for b in pkg.beacons if b.floorId == "1" and b.installHeightM is not None),
+            key=lambda b: math.dist(truth, (b.x, b.y, b.installHeightM)),
+        )[:6]
+        observations = []
+        for index, anchor in enumerate(anchors):
+            distance = math.dist(truth, (anchor.x, anchor.y, anchor.installHeightM))
+            rssi = round(params.rssi_at_1m - 10 * params.path_loss_n * math.log10(distance))
+            # 一半观测人为偏 10 dB，超过 4 dB inlier 门限
+            observations.append(BeaconInput(anchor.beaconId, rssi + (10 if index % 2 else 0)))
+
+        result = estimate_location(pkg, observations, "1", params, robust_rssi=True)
+        assert result.used_beacon_count == 3
+        assert result.x is not None and result.y is not None
+        assert result.quality.value in ("reliable", "degraded")
+
+    def test_robust_rssi_falls_back_when_fit_fails(self, monkeypatch):
+        """稳健拟合无解时回退非稳健三点解算，而不是直接 lost（现场 4 枚信标场景）。"""
+        from pathai_backend import location_solver
+        from pathai_backend.location_solver import BeaconInput, LocationParams, estimate_location
+        from pathai_backend.map_package.schema import MapPackage
+
+        pkg = MapPackage.model_validate_json((MAPS_DATA_DIR / "2026-11-28.2.json").read_bytes())
+        params = LocationParams(rssi_at_1m=-66, path_loss_n=2.37)
+        truth = (EXPECT_P[0], EXPECT_P[1], PHONE_HEIGHT_M)
+        anchors = sorted(
+            (b for b in pkg.beacons if b.floorId == "1" and b.installHeightM is not None),
+            key=lambda b: math.dist(truth, (b.x, b.y, b.installHeightM)),
+        )[:4]
+        observations = [
+            BeaconInput(b.beaconId, _rssi_for(EXPECT_P, (b.beaconId, b.x, b.y))) for b in anchors
+        ]
+        monkeypatch.setattr(location_solver, "_fit_rssi", lambda candidates, params: None)
+
+        result = estimate_location(pkg, observations, "1", params, robust_rssi=True)
+        assert result.failure_reason is None
+        assert result.x is not None and result.y is not None
+        assert result.quality.value in ("reliable", "degraded")
 
 
 class TestSurroundings:
