@@ -2,11 +2,11 @@
   "schemaVersion": "1.0.0",
   "hazardVersion": "2026-11-17T01:51:42.394Z/28",
   "siteId": "school-building-01",
-  "mapVersion": "2026-11-28.2",
+  "mapVersion": "2026-11-29.2",
   "generatedAt": "2026-11-17T01:51:42.394Z",
   "updatedAt": "2026-11-21T12:17:28.806Z",
   "generator": "pathai-hazard-editor/1.0.0",
-  "notes": "地图数据：backend/maps_data/school-building-01/2026-11-28.2.json（拓扑与 2026-11-25.1 一致，仅追加 CP-END 现场点）",
+  "notes": "地图数据：backend/maps_data/school-building-01/2026-11-29.2.json（拓扑与 2026-11-25.1 一致，仅信标台账调整：删 BK-01-003、增 BK-Q-F1-029/030）",
   "hazards": [
     {
       "hazardId": "HZ-20261114-0001",

@@ -2,8 +2,8 @@
 // 数据来源：result/ble_deployment.json（坐标唯一来源）
 module.exports = {
   "VENUE_ID": "school-building-01",
-  "MAP_VERSION": "2026-11-28.2",
-  "LEDGER_SHA256": "51e48fa68e941d1a75d1c108649e9025b1266da62fc9f6eb607e219627ecf89b",
+  "MAP_VERSION": "2026-11-29.1",
+  "LEDGER_SHA256": "7ecb853f52cd36f1ce5ff5ae64e3b23cd01df11e6781104b2e33b24316ce08e7",
   "WINDOW_MS": 2000,
   "UUIDS": [
     "B9407F30-F5F8-466E-AFF9-25556B57FE6D"
@@ -230,15 +230,26 @@ module.exports = {
       "locationDesc": "1F 交叉口（F1-TI-0054） · 原规划: 1F 交叉口（F1-TI-0054）"
     },
     {
-      "beaconId": "BK-01-003",
+      "beaconId": "BK-Q-F1-029",
       "floor": 1,
-      "x": -42.304,
-      "y": -15.991,
+      "x": -61.797,
+      "y": -19.377,
       "installHeightM": 2.5,
       "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",
       "major": 1,
-      "minor": 10103,
-      "locationDesc": "放置质量补点(走廊双侧/均匀/三角破共线, 贴墙 2.5m, 非天花板)"
+      "minor": 10161,
+      "locationDesc": "放置质量补点(安装墙 F1-W-0776, 参考墙 F1-W-0224 右 21.231m)"
+    },
+    {
+      "beaconId": "BK-Q-F1-030",
+      "floor": 1,
+      "x": -58.997,
+      "y": -14.736,
+      "installHeightM": 2.5,
+      "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",
+      "major": 1,
+      "minor": 10162,
+      "locationDesc": "放置质量补点(安装墙 F1-W-0924, 参考墙 F1-W-0224 右 16.590m)"
     },
     {
       "beaconId": "BK-01-009",

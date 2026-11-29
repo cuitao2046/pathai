@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0",
   "generatedBy": "pathai-manual-deploy",
-  "generatedAt": "2026-11-25T07:17:39.651Z",
+  "generatedAt": "2026-11-29T05:40:57.000Z",
   "beacons": [
     {
       "beaconId": "BK-01-002",
@@ -719,16 +719,16 @@
       "originalLocationDesc": "1F 交叉口（F1-TI-0054）"
     },
     {
-      "beaconId": "BK-01-003",
+      "beaconId": "BK-Q-F1-029",
       "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",
       "major": 1,
-      "minor": 10103,
+      "minor": 10161,
       "coordinates": [
-        -42.304,
-        -15.991
+        -61.797,
+        -19.377
       ],
       "floor": 1,
-      "locationDesc": "放置质量补点(走廊双侧/均匀/三角破共线, 贴墙 2.5m, 非天花板)",
+      "locationDesc": "放置质量补点(安装墙 F1-W-0776, 参考墙 F1-W-0224 右 21.231m)",
       "mountType": "wall",
       "installHeight": 2.5,
       "txPower": -12,
@@ -742,8 +742,41 @@
       "installDate": "",
       "subType": "quality_fill",
       "adjacentRooms": [
-        "F1-CR-0048",
-        "F1-RM-0050"
+        "F1-LB-0045",
+        "F1-ELL-06",
+        "F1-STL-02",
+        "F1-CR-0043",
+        "F1-CR-0044",
+        "F1-RM-0009"
+      ]
+    },
+    {
+      "beaconId": "BK-Q-F1-030",
+      "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",
+      "major": 1,
+      "minor": 10162,
+      "coordinates": [
+        -58.997,
+        -14.736
+      ],
+      "floor": 1,
+      "locationDesc": "放置质量补点(安装墙 F1-W-0924, 参考墙 F1-W-0224 右 16.590m)",
+      "mountType": "wall",
+      "installHeight": 2.5,
+      "txPower": -12,
+      "broadcastInterval": 300,
+      "batteryModel": "CR2477",
+      "expectedLifespan": 5,
+      "semanticTag": "placement_quality_fill",
+      "sourceNodeId": null,
+      "sourceNodeType": "placement_quality",
+      "riskLevel": "low",
+      "installDate": "",
+      "subType": "quality_fill",
+      "adjacentRooms": [
+        "F1-CR-0044",
+        "F1-RM-0069",
+        "F1-ELL-06"
       ]
     },
     {
@@ -819,16 +852,16 @@
     }
   ],
   "summary": {
-    "total": 23,
+    "total": 24,
     "byFloor": {
-      "1": 23
+      "1": 24
     },
     "bySemantic": {
       "trilateration_route_base": 14,
-      "placement_quality_fill": 9
+      "placement_quality_fill": 10
     },
     "byMount": {
-      "wall": 23
+      "wall": 24
     }
   }
 }
