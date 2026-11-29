@@ -3,7 +3,8 @@
  * - 设计层全量网格（按层过滤），按当前实际信标部署区分“可采集/预估不可采集（RF）”；
  *   现场网格（T4）全部可采，placementIssue 仅作现场提示不阻断采集，
  *   已采点绿 + 次数角标，仅现场实际采集的点写入记录（D4）；
- * - LOD：低缩放只画 2m 底网点，放大后再显示 1m 细分点，避免整楼视图误点；
+ * - LOD：低缩放只画 2m 底网点，放大后再显示 1m 细分点，避免整楼视图误点
+ *   （现场 T4 网格例外：整幅显示全部 1m 采集点）；
  * - 到点（现场参照物人工判定）→ 点地图网格点 → 确认卡 → 两短振
  *   → 3s 快照倒计时 → 2s 窗口逐信标中位数 → 自动落盘（记录追加制，
  *   captureIndex = 该点记录数 + 1）；
@@ -105,6 +106,7 @@ const COLORS = FP_POINT_COLORS;
 /**
  * 1m 细分点的 LOD 判据见 fingerprint-visibility（8 CSS px，等价 scale≥8px/m；
  * 按各层 fitScale 换算：F1 约 2.4×、F2 约 1.8×）。路线点不受该限制。
+ * 现场 T4 网格（useFieldGrid）豁免 LOD，始终显示全部 1m 采集点。
  */
 
 function qualityUsable(q: string): boolean {
@@ -185,7 +187,7 @@ Page({
   /** fpId → 已采记录数。 */
   recordCounts: null as Map<string, number> | null,
   /** floorId → 该层网格点。 */
-  gridByFloor: null as Map<string, FpGridPoint[]> | null,
+  gridByFloor: null as Map<string, (FpGridPoint & { referenceReview?: boolean })[]> | null,
   /** 当前生效的运行时网格（内置或覆盖层合并结果）。 */
   runtimeGrid: null as RuntimeGrid | null,
   /** 采集时写入记录的参数版本（null=未知）。 */
@@ -526,11 +528,18 @@ Page({
   },
 
   /** 当前视口下实际绘制的点：LOD（路线点豁免）+ 筛选档位。 */
-  visiblePoints(
-    pts: FpGridPoint[],
+  visiblePoints<T extends FpGridPoint>(
+    pts: T[],
     vp: NonNullable<CollectMapView['vp']>,
-  ): FpGridPoint[] {
-    return filterVisiblePoints(pts, vp.scale, this.data.filterMode, undefined, this.data.simPreview);
+  ): T[] {
+    // 现场 T4 口径要求整幅显示全部 1m 采集点，故现场网格不按 LOD 间距隐藏 1m 点。
+    return filterVisiblePoints(
+      pts,
+      vp.scale,
+      this.data.filterMode,
+      this.useFieldGrid ? 0 : undefined,
+      this.data.simPreview,
+    );
   },
 
   /** 筛选档位切换：全部 / 仅可采集 / 仅路线点。 */
@@ -1217,7 +1226,7 @@ Page({
       const n = this.recordCounts!.get(p.fpId) ?? 0;
       // 仅因补装虚拟信标才可采的点：紫色虚线空心，与 v11 真实可采（蓝实心）区分
       const simOnly = isSimOnly(p, this.data.simPreview);
-      const style = pointStyle(n > 0, isRoutePoint(p), p.collectable, simOnly);
+      const style = pointStyle(n > 0, isRoutePoint(p), p.collectable, simOnly, p.referenceReview === true);
       const half = style.sizePx / 2;
       if (style.fill !== null) {
         ctx.fillStyle = style.fill;

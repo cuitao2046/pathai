@@ -1,4 +1,4 @@
-const fs=require('node:fs'), floor=require('../../backend/maps_data/school-building-01/2026-11-22.1.json').floors['1'];
+const fs=require('node:fs'), floor=require('../../backend/maps_data/school-building-01/2026-11-29.2.json').floors['1'];
 const nodes=new Map(floor.topology.nodes.map(n=>[n.id,n.coordinates]));
 const walls=floor.geometry.walls.flatMap(w=>w.geometry.coordinates.slice(1).map(([bx,by],i)=>{
  const [ax,ay]=w.geometry.coordinates[i],dx=bx-ax,dy=by-ay,l=Math.hypot(dx,dy);
@@ -49,7 +49,7 @@ function publicCollectionArea(x,y){
   ['corridor','activity','stair_lobby','elevator_lobby'].includes(r.properties.roomType)||r.id==='F1-LB-0045'
  ));
 }
-const pathNodes='F1-TR-0016 F1-TD-0020 F1-TI-0020 F1-TI-0011 F1-TI-0013 F1-TI-0111 F1-TI-0027 F1-TI-0028 F1-TI-0072 F1-TI-0007 F1-TI-0060 F1-TI-0054 F1-TI-0058 F1-TI-0057 F1-TI-0009 F1-TI-0056 F1-TI-0055 F1-TI-0101 F1-TD-0014 F1-TR-0003'.split(' ');
+const pathNodes='F1-TI-0072 F1-TI-0007 F1-TI-0060 F1-TI-0054 F1-TI-0058 F1-TI-0057 F1-TI-0009 F1-TI-0056 F1-TI-0055 F1-TI-0101 F1-TD-0014'.split(' ');
 const edges=pathNodes.slice(1).map((to,i)=>{
  const from=pathNodes[i];
  if(!floor.topology.edges.some(e=>e.walkable&&[e.from,e.to].includes(from)&&[e.from,e.to].includes(to)))throw Error(from+' '+to);
@@ -58,35 +58,38 @@ const edges=pathNodes.slice(1).map((to,i)=>{
 });
 
 const doors=[...floor.geometry.doors,...(floor.geometry.elevatorDoors??[])].filter(d=>d.geometry.type==='Point');
-function doorOpening(door){
- const [x,y]=door.geometry.coordinates;
- const axis=door.properties.axis;
- if(axis){
-  const [[ax,ay],[bx,by]]=axis;
-  const l=Math.hypot(bx-ax,by-ay);
-  if(l>0)return {id:door.id,ax,ay,dx:(bx-ax)/l,dy:(by-ay)/l,l,h:.15};
- }
- const l=Number(door.properties.width_m)||1;
+// 门洞所在的墙：门轴/门宽两侧可能只有很短的墙垛，因此按“整段门宽”而不是单点距离打分。
+function nearestWall(x,y,span){
  let support;
  let distance=Infinity;
  for(const wall of walls){
   const u=x-wall.ax,v=y-wall.ay;
   const along=u*wall.dx+v*wall.dy;
   const normal=-u*wall.dy+v*wall.dx;
-  // The wall may end at a jamb. Score against the full opening width
-  // so the short wall across the jamb does not determine its direction.
-  const offset=Math.hypot(normal,Math.max(0,-along-l/2,along-wall.l-l/2));
+  const offset=Math.hypot(normal,Math.max(0,-along-span/2,along-wall.l-span/2));
   if(offset<distance){
    distance=offset;
    support=wall;
   }
  }
+ return support;
+}
+function doorOpening(door){
+ const [x,y]=door.geometry.coordinates;
+ const axis=door.properties.axis;
+ if(axis){
+  const [[ax,ay],[bx,by]]=axis;
+  const l=Math.hypot(bx-ax,by-ay);
+  if(l>0)return {id:door.id,ax,ay,dx:(bx-ax)/l,dy:(by-ay)/l,l,h:.15,wall:nearestWall(x,y,l)};
+ }
+ const l=Number(door.properties.width_m)||1;
+ const support=nearestWall(x,y,l);
  // Older map packages store regular openings as a center and width. Use the
  // wall aligned with the opening and cover its faces across the span.
  const {dx,dy,h}=support;
  const normalOffset=Math.abs(-(x-support.ax)*dy+(y-support.ay)*dx);
  const halfDepth=Math.min(.3,normalOffset+h)+1e-6;
- return {id:door.id,ax:x-dx*l/2,ay:y-dy*l/2,dx,dy,l,h:halfDepth};
+ return {id:door.id,ax:x-dx*l/2,ay:y-dy*l/2,dx,dy,l,h:halfDepth,wall:support};
 }
 const doorOpenings=doors.map(doorOpening);
 function firstDoorCrossing(x,y,rx,ry){
@@ -165,6 +168,7 @@ function distanceToRoute(x,y){
   return Math.hypot(u-t*dx,v-t*dy);
  }));
 }
+// T4 口径：路线走廊内 @2.5 m 的全部 1m 点都纳入清单（不再只保留加密锚点附近）。
 const probeDirections=[
  {direction:'+X',dx:1,dy:0},
  {direction:'-X',dx:-1,dy:0},
@@ -191,24 +195,63 @@ function nearestUsableProbe(probes,axis){
  return probes.filter(probe=>probe.direction.endsWith(axis)&&probe.status==='usable')
   .sort((a,b)=>a.distanceM-b.distanceM)[0];
 }
+// 门洞参照：该轴被门洞挡住时，改用门所在墙的墙面（门框平面）作测距参照。
+// 现场按门洞/防火门墙面量距，坐标复核口径不变；点会标记 referenceReview 供现场确认。
+function doorWallReference(x,y,probe){
+ const opening=doorOpenings.find(o=>o.id===probe.doorId);
+ const wall=opening&&opening.wall;
+ if(!wall)return;
+ const [dx,dy]=probe.direction==='+X'?[1,0]:probe.direction==='-X'?[-1,0]:probe.direction==='+Y'?[0,1]:[0,-1];
+ const normalSpeed=-dx*wall.dy+dy*wall.dx;
+ if(Math.abs(normalSpeed)<1e-9)return;
+ const planeDistance=-(-(x-wall.ax)*wall.dy+(y-wall.ay)*wall.dx)/normalSpeed;
+ if(!(planeDistance>0))return;
+ const along=(x+planeDistance*dx-wall.ax)*wall.dx+(y+planeDistance*dy-wall.ay)*wall.dy;
+ // 参照点必须落在门所在墙的墙段内，避免取到墙垛外的延长线。
+ if(along<0||along>wall.l)return;
+ const distanceM=planeDistance-wall.h;
+ if(!(distanceM>.05))return;
+ return {direction:probe.direction,status:'door_wall',id:wall.id,doorId:probe.doorId,
+  distanceM:Number(distanceM.toFixed(2)),
+  hitX:Number((x+dx*distanceM).toFixed(3)),hitY:Number((y+dy*distanceM).toFixed(3))};
+}
+function nearestDoorProbe(x,y,probes,axis){
+ return probes.filter(probe=>probe.direction.endsWith(axis)&&probe.status==='door_blocked')
+  .map(probe=>doorWallReference(x,y,probe)).filter(Boolean)
+  .sort((a,b)=>a.distanceM-b.distanceM)[0];
+}
+// 用户指定的额外面：主走廊东段（F1-CR-0044, x≥-57）与整条东侧走廊 F1-CR-0048。
+const extraCorridorRooms=floor.geometry.rooms.filter(r=>['F1-CR-0044','F1-CR-0048'].includes(r.id));
+function extraCorridor(x,y){
+ return extraCorridorRooms.some(room=>{
+  if(room.id==='F1-CR-0044'&&x<-57)return false;
+  return inside(x,y,room.geometry.coordinates[0])&&
+   !room.geometry.coordinates.slice(1).some(hole=>inside(x,y,hole));
+ });
+}
 const points=[];
 const junctionLobby=floor.geometry.rooms.find(r=>r.id==='F1-LB-0045');
 for(const p of grid.floors['1'].points){
  const {x,y}=p;
  const isBase2m=p.col%2===0&&p.row%2===0;
  const region=gridRegion(p.col,p.row);
- if(!p.collectablePlan10m||(!isBase2m&&!region)||!publicCollectionArea(x,y))continue;
+ if(!p.collectablePlan10m||!publicCollectionArea(x,y))continue;
+ // 现场实验路线已调整为 TI-0072→TD-0014（约 26 m），T4 只保留路线两侧 2.5m 走廊内的点。
+ if(distanceToRoute(x,y)>2.5&&!extraCorridor(x,y))continue;
  if(testPoints.some(r=>Math.hypot(x-Number(r[7]),y-Number(r[8]))<.20))continue;
  const wallProbes=probeWalls(x,y);
- const a=nearestUsableProbe(wallProbes,'X');
- const b=nearestUsableProbe(wallProbes,'Y');
+ const a=nearestUsableProbe(wallProbes,'X')??nearestDoorProbe(x,y,wallProbes,'X');
+ const b=nearestUsableProbe(wallProbes,'Y')??nearestDoorProbe(x,y,wallProbes,'Y');
+ // 双轴墙面参照是坐标复核的硬条件（与 RF 采集口径无关）：缺任一轴则无法反算真值，剔除。
+ if(!a||!b)continue;
+ const referenceReview=a.status==='door_wall'||b.status==='door_wall';
  const issues=[];
  if(clearance(x,y)<.5)issues.push('离墙净距不足 0.50 m');
- if(!a||!b)issues.push('缺少可直测且不穿门的双墙参照');
  if(junctionLobby&&inside(x,y,junctionLobby.geometry.coordinates[0]))issues.push('公共门厅采集边界待确认');
+ if(referenceReview)issues.push('门洞墙面参照，现场确认是否采集');
  // 采集口径（2026-11-27 明确）：公共区域（走廊/门厅/大厅）均可采集；
- // 净距/双墙参照/门厅边界等放置类问题仅作现场提示（placementIssue），不再作为
- // collectable 硬门槛——collectable 只由 RF 覆盖口径决定（进入循环的点均已过 RF 过滤）。
+ // 净距/门厅边界等放置类问题仅作现场提示（placementIssue），collectable 只由 RF 覆盖口径决定；
+ // 双墙参照已在上面作为坐标复核硬条件处理。
  const collectable=true;
  points.push({
   fpId:p.fpId,floorId:'1',x,y,regionType:region??'normal',shortId:p.shortId,
@@ -217,6 +260,7 @@ for(const p of grid.floors['1'].points){
   visible10m:p.visible10m,visible15m:p.visible15m,nearestBeaconM:p.nearestBeaconM,strongestRssi:p.strongestRssi,
   references:[a,b].filter(Boolean).map(({id,direction,distanceM,hitX,hitY})=>({id,direction,distanceM,hitX,hitY})),
   wallProbes,
+  ...(referenceReview?{referenceReview}:{}),
   ...(issues.length?{placementIssue:issues.join(' · ')}:{}),
  });
 }
@@ -226,8 +270,7 @@ if(!points.length||points.length>256||new Set(points.map(p=>p.fpId)).size!==poin
 if(new Set(points.map(p=>p.x+','+p.y)).size!==points.length ||
    points.some(p=>p.x!==origin.x+p.col||p.y!==origin.y+p.row||
     !Number.isInteger(p.col)||!Number.isInteger(p.row)||
-    (p.isBase2m&&(p.col%2!==0||p.row%2!==0))||
-    (!p.isBase2m&&!gridRegion(p.col,p.row))))throw Error('Field grid is not aligned');
+    (p.isBase2m&&(p.col%2!==0||p.row%2!==0))))throw Error('Field grid is not aligned');
 const counts=points.reduce((a,p)=>(a[p.isBase2m?0:1]++,a),[0,0]);
 console.log('2m / 1m:',counts,'maximum laser distance:',Math.max(...points.flatMap(p=>p.references.map(r=>r.distanceM))));
 const output=[
@@ -236,8 +279,8 @@ const output=[
  '',
  'type WallReference = { id: string; direction: string; distanceM: number; hitX: number; hitY: number };',
  'type WallProbe = Partial<WallReference> & { direction: string; status: string; doorId?: string };',
- "export const FIELD_GRID_VERSION = 't4-f1-20261127.2';",
- 'export const FIELD_FINGERPRINT_GRID: Array<FpGridPoint & { references: WallReference[]; wallProbes: WallProbe[]; placementIssue?: string }> = [',
+ "export const FIELD_GRID_VERSION = 't4-f1-20261129.3';",
+ 'export const FIELD_FINGERPRINT_GRID: Array<FpGridPoint & { references: WallReference[]; wallProbes: WallProbe[]; placementIssue?: string; referenceReview?: boolean }> = [',
  ...points.map(p=>'  '+JSON.stringify(p)+','),
  '];','',
 ].join('\n');

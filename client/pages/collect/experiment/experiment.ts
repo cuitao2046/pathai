@@ -46,6 +46,8 @@ const METHOD_LABELS: Record<FieldMethod, string> = {
   A: 'A · 默认参数三点定位', B: 'B · 标定参数三点定位', C: 'C · 指纹增强，未命中回退 B',
 };
 const NAV_DAYS = ['2026-12-26', '2026-12-27', '2027-01-09'];
+/** 现场网格按点号索引：正式清单点不携带网格口径字段，地图样式与提示需回查。 */
+const FIELD_GRID_BY_ID = new Map(FIELD_FINGERPRINT_GRID.map((point) => [point.fpId, point]));
 
 interface Candidate {
   pointId: string; floorId: string; x: number; y: number;
@@ -55,6 +57,8 @@ interface Candidate {
   collectable?: boolean;
   /** 仅 T4 指纹网格点携带：现场放置提示（离墙净距/双墙参照/门厅边界），不阻断采集。 */
   placementIssue?: string;
+  /** 仅 T4 指纹网格点携带：某一轴改用门洞墙面参照（灰显），由现场决定采集或跳过。 */
+  referenceReview?: boolean;
   measurementWalls?: MeasurementWall[];
 }
 interface MeasurementWall {
@@ -89,7 +93,8 @@ function candidates(task: FieldTask): Candidate[] {
   if (task === 'FP') {
     return [...FIELD_FINGERPRINT_GRID].sort((a, b) => Number(b.isBase2m) - Number(a.isBase2m))
       .map((p) => ({ pointId: p.fpId, floorId: p.floorId, x: p.x, y: p.y, collectable: p.collectable,
-        placementIssue: p.placementIssue, references: surveyReferences(p, p.references) }));
+        placementIssue: p.placementIssue, referenceReview: p.referenceReview,
+        references: surveyReferences(p, p.references) }));
   }
   const purpose = task === 'CAL' ? 'calibration' : task === 'ST' ? 'static_test' : 'checkpoint';
   const shared = appContext.map.fieldSurveyPoints;
@@ -168,6 +173,7 @@ Page({
     mapFloor: '', mapFloors: [] as { floorId: string; displayName: string }[],
     surveyMapOpen: false, surveyMapFloor: '', surveyMapFloors: [] as { floorId: string; displayName: string }[],
     surveyListOpen: false, surveyListScrollInto: '', surveyUncollectable: false, surveyPlacementIssue: '',
+    surveyReferenceReview: false,
     headingTarget: '', headingCurrent: '', headingStatus: '', headingManual: false,
     undo: false, runsToday: 0, lastRun: '', summary: '', needsRetry: false,
     beacons: [] as { id: string; name: string; rssi: number | null; seen: boolean; last: string }[],
@@ -582,9 +588,12 @@ Page({
     for (const point of points) {
       const { sx, sy } = vp.toScreen(point.x, point.y);
       const active = point === selected;
+      const review = FIELD_GRID_BY_ID.get(point.pointId)?.referenceReview === true;
       ctx.beginPath();
       ctx.arc(sx, sy, active ? 8 : 5, 0, 2 * Math.PI);
-      ctx.fillStyle = active ? '#2563eb' : this.completedMapPoints?.has(point.pointId) ? '#15803d' : '#ffffff';
+      ctx.fillStyle = active ? '#2563eb' :
+        this.completedMapPoints?.has(point.pointId) ? '#15803d' :
+          review ? FP_POINT_COLORS.unavailable : '#ffffff';
       ctx.fill();
       ctx.strokeStyle = active ? '#ffffff' : '#2563eb';
       ctx.lineWidth = 2;
@@ -608,10 +617,11 @@ Page({
     for (const point of points) {
       const { sx, sy } = vp.toScreen(point.x, point.y);
       const active = point === selected;
+      const review = FIELD_GRID_BY_ID.get(point.pointId)?.referenceReview === true;
       ctx.beginPath();
       ctx.arc(sx, sy, active ? 8 : 5, 0, 2 * Math.PI);
       ctx.fillStyle = active ? '#2563eb' :
-        point.collectable === false ? FP_POINT_COLORS.unavailable : '#ffffff';
+        point.collectable === false || review ? FP_POINT_COLORS.unavailable : '#ffffff';
       ctx.fill();
       ctx.strokeStyle = active ? '#ffffff' : '#2563eb';
       ctx.lineWidth = 2;
@@ -1253,7 +1263,8 @@ Page({
   openSurvey(): void {
     this.surveyPoints = candidates(this.task());
     this.setData({ points: this.surveyPoints, pointLabels: this.surveyPoints.map((p) => p.pointId),
-      pointIndex: 0, surveyUncollectable: this.surveyPoints.some((p) => p.collectable === false) },
+      pointIndex: 0, surveyUncollectable: this.surveyPoints.some((p) => p.collectable === false),
+      surveyReferenceReview: this.surveyPoints.some((p) => p.referenceReview === true) },
       () => this.fillSurvey());
     this.refreshSurveyPublication();
   },

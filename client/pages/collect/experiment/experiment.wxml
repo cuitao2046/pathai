@@ -36,7 +36,7 @@
         <button wx:if="{{taskIndex >= 3}}" class="primary" disabled="{{busy || needsRetry || !points.length}}" bindtap="onStart">开始路线</button>
       </view>
       <view wx:if="{{taskIndex < 3}}" class="panel point-map-panel">
-        <view class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text></view>
+        <view class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text><text wx:if="{{taskIndex === 1}}" class="muted">灰点门洞参照待确认</text></view>
         <view class="point-map-wrap">
           <canvas type="2d" id="experimentPointMap" class="point-map"
             catchtouchstart="onMapTouchStart" catchtouchmove="onMapTouchMove"
@@ -260,7 +260,7 @@
       <button wx:for="{{surveyMapFloors}}" wx:key="floorId" data-floor="{{item.floorId}}" bindtap="onSurveyMapFloor"
         class="{{surveyMapFloor === item.floorId ? 'primary' : 'secondary'}}">{{item.displayName}}</button>
     </view>
-    <view class="muted survey-map-hint">点选候选点后自动返回并展示该点参考信息{{surveyUncollectable ? ' · 灰色点位为预估不可采集' : ''}}</view>
+    <view class="muted survey-map-hint">点选候选点后自动返回并展示该点参考信息{{surveyUncollectable ? ' · 灰色点位为预估不可采集' : ''}}{{surveyReferenceReview ? ' · 灰色点位为门洞墙面参照，现场确认是否采集' : ''}}</view>
   </view>
 
   <view wx:if="{{surveyListOpen}}" class="survey-map-modal survey-list-modal">

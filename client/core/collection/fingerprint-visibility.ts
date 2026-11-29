@@ -94,12 +94,15 @@ export interface PointStyle {
  *
  * simOnly=true 表示「仅因补装虚拟信标才可采」：紫色虚线空心，既不是 v11 真实
  * 可采（蓝实心），也不是已采（绿实心），避免误当成现状口径。
+ * review=true 表示「某轴测距参照改用门洞墙面」：灰色实心，仍可选可采，
+ * 由现场确认后决定采集或跳过。
  */
 export function pointStyle(
   hasRecord: boolean,
   isRoute: boolean,
   collectable: boolean,
   simOnly: boolean = false,
+  review: boolean = false,
 ): PointStyle {
   if (hasRecord) {
     return isRoute
@@ -113,6 +116,14 @@ export function pointStyle(
       strokeWidth: 1.5,
       sizePx: 8,
       dashed: true,
+    };
+  }
+  if (review) {
+    return {
+      fill: FP_POINT_COLORS.unavailable,
+      stroke: isRoute ? FP_POINT_COLORS.route : null,
+      strokeWidth: isRoute ? 1.5 : 0,
+      sizePx: isRoute ? 8 : 4,
     };
   }
   if (collectable) {
