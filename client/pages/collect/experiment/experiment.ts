@@ -9,8 +9,10 @@ import { CollectMapView } from '../../../core/collection/collect-map-view';
 import { FP_POINT_COLORS } from '../../../core/collection/fingerprint-visibility';
 import { pickPointOnScreen } from '../../../core/collection/hit-test';
 import { drawReferenceWalls } from '../../../core/collection/reference-walls';
+import { pruneScannedBeacons, type ScannedBeaconState } from '../../../core/map/radar-blips';
+import { drawRadarBlips } from '../../../core/map/radar-draw';
 import {
-  FieldOutbox, checkpointCount, fieldDay, fieldId, fieldSteps, FIELD_ORIENTATIONS, fingerprintWindow,
+  FieldOutbox, fieldDay, fieldId, fieldSteps, FIELD_ORIENTATIONS, fingerprintWindow,
   rotatedFieldMethod, type FieldPlan, type FieldSegment, type FieldTask, type SurveyPoint,
   type FieldMethod,
   type FrozenFieldConfig, type SegmentSummary,
@@ -21,15 +23,18 @@ import { FIELD_FINGERPRINT_GRID } from '../../../data/field-fingerprint-grid';
 import { missingSurveyBaselines, nextSurveyVersion, surveyCoordinates, surveyOffset, surveyReferences, surveyRouteWallOffset, type SurveyReference } from
   '../../../core/collection/survey-coordinates';
 
+/** 巡检地图雷达波纹动画节拍：与导航地图页同口径（80ms ≈ 12.5fps，省电流畅）。 */
+const INSPECTION_RADAR_FRAME_MS = 80;
+
 const TABS = [
   { id: 2, label: '真值登记' },
   { id: 0, label: '任务' },
   { id: 1, label: '信标巡检' },
   { id: 3, label: '场记及导出' },
 ];
-const TASKS = ['CAL', 'FP', 'ST', 'DY', 'NV', 'UT'] as const;
-const TASK_LABELS = ['T3 参数标定', 'T4 指纹建库', 'T6 静态对比', 'T7 路线试走（可选）', 'T8 导航与动态对比', 'T9 反向掉头时效'];
-const PLAN_POINT_LIMITS = { CAL: [12, 12], FP: [1, 256], ST: [18, 18], DY: [8, 8], NV: [8, 8], UT: [1, 1] } as const;
+const TASKS = ['CAL', 'FP', 'ST', 'NV', 'UT'] as const;
+const TASK_LABELS = ['T3 参数标定', 'T4 指纹建库', 'T6 静态对比', 'T8 导航与动态对比', 'T9 反向掉头时效'];
+const PLAN_POINT_LIMITS = { CAL: [12, 12], FP: [1, 256], ST: [18, 18], NV: [12, 12], UT: [1, 1] } as const;
 const ACTIONS = ['installed', 'checked', 'issue', 'removed'] as const;
 const ACTION_LABELS = ['贴装', '复核', '异常', '拆除'];
 const RATINGS = ['on_time', 'early', 'late', 'missed'] as const;
@@ -48,6 +53,8 @@ interface Candidate {
   sharedPointId?: string;
   /** 仅 T4 指纹网格点携带：网格数据预估口径（当前部署下 RSSI≥-85dBm 且 ≥3 信标可见）。 */
   collectable?: boolean;
+  /** 仅 T4 指纹网格点携带：现场放置提示（离墙净距/双墙参照/门厅边界），不阻断采集。 */
+  placementIssue?: string;
   measurementWalls?: MeasurementWall[];
 }
 interface MeasurementWall {
@@ -82,12 +89,12 @@ function candidates(task: FieldTask): Candidate[] {
   if (task === 'FP') {
     return [...FIELD_FINGERPRINT_GRID].sort((a, b) => Number(b.isBase2m) - Number(a.isBase2m))
       .map((p) => ({ pointId: p.fpId, floorId: p.floorId, x: p.x, y: p.y, collectable: p.collectable,
-        references: surveyReferences(p, p.references) }));
+        placementIssue: p.placementIssue, references: surveyReferences(p, p.references) }));
   }
   const purpose = task === 'CAL' ? 'calibration' : task === 'ST' ? 'static_test' : 'checkpoint';
   const shared = appContext.map.fieldSurveyPoints;
   const points = shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
-  return points.filter((p) => p.purpose === purpose && (task !== 'DY' || !p.checkpointOnly) &&
+  return points.filter((p) => p.purpose === purpose && !p.arrivalReference &&
       (task === 'UT' ? !!p.uturnCheckpoint : !p.uturnCheckpoint))
     .map((p) => ({ pointId: p.pointId, floorId: p.floorId, x: p.truth[0], y: p.truth[1],
       sharedPointId: p.sharedPointId,
@@ -95,8 +102,9 @@ function candidates(task: FieldTask): Candidate[] {
 }
 
 function planPointLimits(task: FieldTask): readonly [number, number] {
-  if (task === 'NV' && appContext.map.fieldSurveyPoints.some((p) => p.checkpointOnly)) {
-    const count = appContext.map.fieldSurveyPoints.filter((p) => p.checkpointId && !p.uturnCheckpoint).length;
+  const shared = appContext.map.fieldSurveyPoints;
+  if (task === 'NV' && shared.some((p) => p.checkpointOnly)) {
+    const count = shared.filter((p) => p.checkpointId && !p.uturnCheckpoint).length;
     return [count, count];
   }
   return PLAN_POINT_LIMITS[task];
@@ -145,14 +153,18 @@ Page({
     pointIndex: 0, progressText: '', pending: 0, busy: false,
     phase: 'idle' as 'idle' | 'prepare' | 'record', remaining: '', frames: 0, checkpointText: '',
     directionProgress: '', directionCompleted: 0,
-    selectedPointId: '', selectedWalls: [] as MeasurementWall[], selectedPointComplete: false,
+    selectedPointId: '', selectedCoords: '', selectedPlacementIssue: '',
+    selectedWalls: [] as MeasurementWall[], selectedPointComplete: false,
     mapFloor: '', mapFloors: [] as { floorId: string; displayName: string }[],
     surveyMapOpen: false, surveyMapFloor: '', surveyMapFloors: [] as { floorId: string; displayName: string }[],
-    surveyListOpen: false, surveyListScrollInto: '', surveyUncollectable: false,
+    surveyListOpen: false, surveyListScrollInto: '', surveyUncollectable: false, surveyPlacementIssue: '',
     headingTarget: '', headingCurrent: '', headingStatus: '', headingManual: false,
     undo: false, runsToday: 0, lastRun: '', summary: '', needsRetry: false,
     beacons: [] as { id: string; name: string; rssi: number | null; seen: boolean; last: string }[],
-    scanText: '', selectedBeacon: '', actionIndex: 1, actionLabels: ACTION_LABELS,
+    scanText: '', selectedBeacon: '',
+    inspectionView: 'list' as 'list' | 'map',
+    inspectionMapFloor: '', inspectionMapFloors: [] as { floorId: string; displayName: string }[],
+    actionIndex: 1, actionLabels: ACTION_LABELS,
     ratingLabels: RATING_LABELS, ratingIndex: -1, cleared: false, form: {} as Form,
     drafts: 0, surveyPlanRequirement: '', surveyPlanReady: false, surveyPublished: '',
     calPlanId: '', calSampleId: '', calRun: null as CalibrationRun | null, calComputing: false,
@@ -164,6 +176,7 @@ Page({
     methodIndex: 0, nextMethod: '',
     replayText: '',
     makeup: [] as string[],
+    fpBuildHint: '',
     fingerprintBuildPlans: [] as FingerprintBuildPlan[], fingerprintBuildLoading: false,
     fingerprintBuildError: '', fingerprintBuildCount: 0,
   },
@@ -197,12 +210,17 @@ Page({
   readings: null as Map<string, { rssi: number; t: number }> | null,
   pointMap: null as CollectMapView | null,
   surveyMap: null as CollectMapView | null,
+  inspectionMap: null as CollectMapView | null,
+  /** 巡检 tab 扫到的信标（beaconId → 最近 RSSI/时刻），驱动地图模式雷达波纹。 */
+  scannedBeacons: null as Map<string, ScannedBeaconState> | null,
+  inspectionRadarTimer: null as ReturnType<typeof setTimeout> | null,
   completedMapPoints: null as Set<string> | null,
   pageScrollTop: 0,
   calTimer: null as ReturnType<typeof setTimeout> | null,
 
   onLoad(options: Record<string, string | undefined>): void {
     this.readings = new Map();
+    this.scannedBeacons = new Map();
     const tab = Number(options.tab);
     const taskIndex = TASKS.indexOf(options.task as FieldTask);
     this.setData({ tab: TABS.some((item) => item.id === tab) ? tab : 0, taskIndex: Math.max(0, taskIndex), day: fieldDay(),
@@ -215,6 +233,7 @@ Page({
     catch { /* Preserve the draft for recovery after a storage error. */ }
     this.resetRun();
     this.stopScan();
+    this.stopInspectionRadarAnimation(); // 雷达波纹是前台视觉，后台停帧
   },
   onUnload(): void {
     this.disposed = true;
@@ -222,12 +241,24 @@ Page({
     this.pointMap = null;
     this.surveyMap?.destroy();
     this.surveyMap = null;
+    this.inspectionMap?.destroy();
+    this.inspectionMap = null;
+    this.stopInspectionRadarAnimation();
+    this.scannedBeacons = null;
     if (this.calTimer !== null) clearTimeout(this.calTimer);
     this.onHide();
   },
 
   onShow(): void {
     if (!this.data.loading && this.data.allowed && this.data.tab === 1) this.onScan();
+    // 回前台恢复巡检地图雷达：先剔除后台期间过期的样本，仍有有效样本才继续播帧
+    if (this.data.allowed && this.data.tab === 1 && this.data.inspectionView === 'map') {
+      const scanned = this.scannedBeacons;
+      if (scanned !== null) pruneScannedBeacons(scanned, Date.now());
+      this.syncInspectionMap();
+      this.inspectionMap?.requestDraw();
+      if (scanned !== null && scanned.size > 0) this.scheduleInspectionRadarTick();
+    }
   },
 
   async load(): Promise<void> {
@@ -404,6 +435,90 @@ Page({
   onSurveyMapFloor(event: WechatMiniprogram.TouchEvent): void {
     this.surveyMap?.setFloor(String(event.currentTarget.dataset.floor));
   },
+
+  // ------------------------------------------------------------------
+  // 信标巡检：地图模式（列表 / 地图 切换）+ 扫描信标雷达波纹
+  // ------------------------------------------------------------------
+
+  syncInspectionMap(): void {
+    const show = !this.disposed && this.data.allowed && this.data.tab === 1
+      && this.data.inspectionView === 'map';
+    if (!show) {
+      this.inspectionMap?.destroy();
+      this.inspectionMap = null;
+      this.stopInspectionRadarAnimation();
+      return;
+    }
+    if (this.inspectionMap) {
+      this.inspectionMap.refreshCanvasPosition();
+      this.inspectionMap.requestDraw();
+      this.scheduleInspectionRadarTick();
+      return;
+    }
+    const map = new CollectMapView(this, {
+      canvasId: 'inspectionMap',
+      deps: { floors: appContext.map.floors, places: appContext.map.places, beacons: appContext.map.beacons },
+      callbacks: {
+        onReady: () => {
+          this.setData({ inspectionMapFloors: map.floorList, inspectionMapFloor: map.floorId });
+          this.scheduleInspectionRadarTick();
+        },
+        onTap: (_world, screen) => this.onInspectionMapTap(screen),
+        onLongPress: () => {},
+        onFloorChanged: (floorId) => this.setData({ inspectionMapFloor: floorId }),
+        drawOverlay: (ctx, vp) => this.drawInspectionMap(ctx, vp),
+      },
+    });
+    this.inspectionMap = map;
+    map.updatePageScroll(this.pageScrollTop);
+    map.init();
+  },
+  drawInspectionMap(ctx: WechatMiniprogram.CanvasRenderingContext.CanvasRenderingContext2D,
+    vp: NonNullable<CollectMapView['vp']>): void {
+    const map = this.inspectionMap;
+    if (map) {
+      drawRadarBlips(ctx, {
+        scannedBeacons: this.scannedBeacons ?? new Map<string, ScannedBeaconState>(),
+        beacons: appContext.map.beacons,
+        toScreen: (x, y) => vp.toScreen(x, y),
+        floorId: vp.floorId,
+        size: map.canvasSize,
+        live: appContext.dataSource === 'live',
+      });
+    }
+    const selected = this.data.selectedBeacon;
+    if (selected) {
+      const beacon = appContext.map.beacons.find((b) => b.beaconId === selected && b.floorId === vp.floorId);
+      if (beacon) {
+        const { sx, sy } = vp.toScreen(beacon.x, beacon.y);
+        ctx.save();
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 9, 0, 2 * Math.PI);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  },
+  onInspectionMapTap(screen: { x: number; y: number }): void {
+    const vp = this.inspectionMap?.vp;
+    if (!vp) return;
+    const beacons = appContext.map.beacons.filter((b) => b.floorId === vp.floorId);
+    const hit = pickPointOnScreen(beacons, (b) => ({ x: b.x, y: b.y }), vp, screen, 24);
+    if (!hit) return;
+    this.setData({ selectedBeacon: hit.point.beaconId, form: {} });
+  },
+  onInspectionMapTouchStart(event: WechatMiniprogram.TouchEvent): void { this.inspectionMap?.onTouchStart(event); },
+  onInspectionMapTouchMove(event: WechatMiniprogram.TouchEvent): void { this.inspectionMap?.onTouchMove(event); },
+  onInspectionMapTouchEnd(event: WechatMiniprogram.TouchEvent): void { this.inspectionMap?.onTouchEnd(event); },
+  onInspectionMapTouchCancel(event: WechatMiniprogram.TouchEvent): void { this.inspectionMap?.onTouchCancel(event); },
+  onInspectionMapZoomIn(): void { this.inspectionMap?.zoomIn(); },
+  onInspectionMapZoomOut(): void { this.inspectionMap?.zoomOut(); },
+  onInspectionMapFit(): void { this.inspectionMap?.fit(); },
+  onInspectionMapFloor(event: WechatMiniprogram.TouchEvent): void {
+    this.inspectionMap?.setFloor(String(event.currentTarget.dataset.floor));
+  },
   onOpenSurveyList(): void {
     if (this.data.busy || !this.data.pointLabels.length) return;
     // 先渲染列表再定位到当前选中项（scroll-into-view 需节点已存在）
@@ -430,11 +545,15 @@ Page({
       return;
     }
     const { point } = hit;
+    // 正式计划路径的 points 来自发布清单（SurveyPoint），不含 placementIssue，按 ID 回查现场网格
+    const fieldIssue = this.task() === 'FP'
+      ? FIELD_FINGERPRINT_GRID.find((p) => p.fpId === point.pointId)?.placementIssue : undefined;
     this.setData({ pointIndex: this.data.points.indexOf(point), selectedPointId: point.pointId,
+      selectedCoords: `${point.x}, ${point.y}`, selectedPlacementIssue: point.placementIssue ?? fieldIssue ?? '',
       selectedWalls: measurementWalls(point) }, () => this.refreshProgress());
   },
   closePointMenu(): void {
-    this.setData({ selectedPointId: '', selectedWalls: [] });
+    this.setData({ selectedPointId: '', selectedCoords: '', selectedPlacementIssue: '', selectedWalls: [] });
     this.pointMap?.requestDraw();
   },
   drawPointMap(ctx: WechatMiniprogram.CanvasRenderingContext.CanvasRenderingContext2D,
@@ -512,7 +631,7 @@ Page({
   refreshProgress(advance = false): void {
     const progress = this.records();
     const task = this.task();
-    const isRoute = task === 'DY' || task === 'NV' || task === 'UT';
+    const isRoute = task === 'NV' || task === 'UT';
     const attempts = progress.filter((p) => p.status === 'complete');
     const done = new Set(attempts.map((p) => p.runId)).size;
     const expected = fieldSteps(task).length;
@@ -539,6 +658,7 @@ Page({
     const directionCompleted = directions.filter((_, i) => selectedParts?.has(i + 1)).length;
     this.setData({
       progressText: isRoute ? `已完成 ${done} 次路线` : `已完成 ${complete}/${this.data.points.length} 点${issueCount ? ` · ${issueCount} 段待补采` : ''}${skipped.length ? ` · 已跳过 ${skipped.length} 点` : ''}`,
+      fpBuildHint: this.fpBuildHint(task, complete),
       runsToday: done,
       pending: this.outbox?.pendingCount() ?? 0,
       pointIndex, directionCompleted, selectedPointComplete: !!selectedPoint && isComplete(selectedPoint),
@@ -556,6 +676,14 @@ Page({
       this.setData({ nextMethod, methodIndex: UT_METHODS.indexOf(nextMethod),
         methodLabels: UT_METHODS.map((method) => METHOD_LABELS[method]) });
     }
+  },
+
+  fpBuildHint(task: FieldTask, complete: number): string {
+    const total = this.data.points.length;
+    if (task !== 'FP' || this.data.trial || !total) return '';
+    return complete >= total
+      ? `本批次 ${total} 点四朝向已全部完成，可到「场记及导出」勾选该批次建库。`
+      : `本批次 ${total} 点四朝向已完成 ${complete}/${total}，全部完成后可到「场记及导出」建库。`;
   },
 
   records() {
@@ -623,6 +751,7 @@ Page({
         this.openSurvey();
       }
     }
+    this.syncInspectionMap();
   },
   onTask(e: WechatMiniprogram.PickerChange): void {
     if (this.data.phase !== 'idle') return;
@@ -668,12 +797,39 @@ Page({
     this.source = null;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.stopInspectionRadarAnimation();
+  },
+
+  /** 雷达动画节拍：地图模式 + 有扫描样本时按固定帧循环，样本全部过期即停。 */
+  scheduleInspectionRadarTick(): void {
+    if (this.inspectionRadarTimer !== null) return;
+    if (this.data.inspectionView !== 'map' || !this.inspectionMap || !this.scannedBeacons) return;
+    this.inspectionRadarTimer = setTimeout(() => {
+      this.inspectionRadarTimer = null;
+      const scanned = this.scannedBeacons;
+      if (scanned === null) return;
+      pruneScannedBeacons(scanned, Date.now());
+      const map = this.inspectionMap;
+      if (map === null || this.data.inspectionView !== 'map') return;
+      map.requestDraw();
+      if (scanned.size > 0) this.scheduleInspectionRadarTick();
+    }, INSPECTION_RADAR_FRAME_MS);
+  },
+  stopInspectionRadarAnimation(): void {
+    if (this.inspectionRadarTimer !== null) {
+      clearTimeout(this.inspectionRadarTimer);
+      this.inspectionRadarTimer = null;
+    }
   },
 
   acceptSample(sample: BeaconSample): void {
     const id = appContext.map.beaconRegistry.resolve(sample.uuid, sample.major, sample.minor);
     if (!id || !Number.isFinite(sample.rssi) || sample.rssi < -127 || sample.rssi >= 0) return;
-    if (this.data.tab === 1) this.readings?.set(id, { rssi: sample.rssi, t: sample.observedAtMs });
+    if (this.data.tab === 1) {
+      this.readings?.set(id, { rssi: sample.rssi, t: sample.observedAtMs });
+      this.scannedBeacons?.set(id, { rssi: sample.rssi, atMs: sample.observedAtMs });
+      this.scheduleInspectionRadarTick();
+    }
     const segment = this.active;
     if (!segment || this.data.phase !== 'record' || segment.rssi.length >= 30000) return;
     const t = sample.observedAtMs;
@@ -691,7 +847,15 @@ Page({
         last: last ? new Date(last.t).toLocaleTimeString() : '未收到' };
     }) });
   },
-  onScan(): void { void this.startScan().catch((error) => this.setData({ issue: message(error) })); },
+  onScan(): void {
+    void this.startScan().catch((error) => this.setData({ issue: message(error) }));
+    this.syncInspectionMap();
+  },
+  onInspectionView(e: WechatMiniprogram.TouchEvent): void {
+    const view = String(e.currentTarget.dataset.view) as 'list' | 'map';
+    if (view === this.data.inspectionView) return;
+    this.setData({ inspectionView: view }, () => this.syncInspectionMap());
+  },
   onBeacon(e: WechatMiniprogram.TouchEvent): void {
     this.setData({ selectedBeacon: String(e.currentTarget.dataset.id), form: {} });
   },
@@ -741,16 +905,13 @@ Page({
       } });
       return;
     }
-    if (task === 'DY' && plan && this.data.runsToday >= 6) {
-      this.setData({ issue: '本日 6 次动态任务已完成' }); return;
-    }
-    const steps = task === 'DY' ? fieldSteps(task) : this.remainingSteps(point);
+    const steps = this.remainingSteps(point);
     if (!steps.length) { this.setData({ issue: '该点已完成' }); return; }
     this.setData({ busy: true, issue: '', summary: '' });
     try {
       await this.startScan();
       if (this.disposed || !this.source) return;
-      this.segmentPoint = task === 'DY' ? null : point;
+      this.segmentPoint = point;
       this.segmentPlan = plan;
       this.savedRunId = fieldId();
       this.steps = steps;
@@ -768,7 +929,8 @@ Page({
     this.headingBuzzed = false;
     this.headingManuallyConfirmed = false;
     this.deadline = orientation ? 0 : Date.now() + seconds * 1000;
-    this.setData({ phase: 'prepare', frames: 0, undo: false, selectedPointId: '', selectedWalls: [],
+    this.setData({ phase: 'prepare', frames: 0, undo: false, selectedPointId: '', selectedCoords: '',
+      selectedPlacementIssue: '', selectedWalls: [],
       remaining: orientation ? `请转向${DIRECTION_NAMES[orientation]}` : `准备 · ${seconds}s`,
       headingTarget: orientation ? DIRECTION_NAMES[orientation] : '',
       headingCurrent: '', headingStatus: '正在读取罗盘…', headingManual: false }, () => this.syncPointMap());
@@ -868,7 +1030,7 @@ Page({
     this.lastTapeAt = 0;
     this.warned = false;
     this.outbox!.saveDraft(this.active);
-    this.setData({ phase: 'record', checkpointText: task === 'DY' ? this.nextCheckpoint() : '' });
+    this.setData({ phase: 'record', checkpointText: '' });
   },
 
   tick(): void {
@@ -933,43 +1095,6 @@ Page({
     }
   },
 
-  nextCheckpoint(): string {
-    const n = checkpointCount(this.active?.checkpoints ?? []);
-    const next = this.data.points[n];
-    return next ? `下一点 ${next.pointId} · 已打 ${n}/${this.data.points.length}` :
-      `已打 ${n}/${this.data.points.length}`;
-  },
-  onMark(): void {
-    const active = this.active;
-    if (active?.task !== 'DY') return;
-    const point = this.data.points[checkpointCount(active.checkpoints)];
-    if (!point) return;
-    const now = Date.now();
-    active.checkpoints.push({ pointId: point.pointId, t: now, undo: false });
-    this.lastTapeAt = now;
-    this.setData({ checkpointText: this.nextCheckpoint(), undo: true });
-    wx.vibrateShort({ type: 'light' });
-  },
-  onUndo(): void {
-    const active = this.active;
-    const last = active?.checkpoints[active.checkpoints.length - 1];
-    if (!active || !last || last.undo || Date.now() - this.lastTapeAt > 2000) return;
-    active.checkpoints.push({ pointId: last.pointId, t: Date.now(), undo: true });
-    this.lastTapeAt = 0;
-    this.setData({ checkpointText: this.nextCheckpoint(), undo: false });
-  },
-  onFinishRoute(): void {
-    if (this.active?.task !== 'DY') return;
-    const segment = this.active;
-    const n = checkpointCount(segment.checkpoints);
-    const markTimes = segment.checkpoints.reduce<typeof segment.checkpoints>((items, event) => {
-      if (event.undo) items.pop(); else items.push(event);
-      return items;
-    }, []).map((event) => `${event.pointId} ${new Date(event.t).toLocaleTimeString()}`);
-    this.setData({ summary: [`已打 ${n}/${this.data.points.length} · ${segment.rssi.length} 条 RSSI`, ...markTimes].join('\n') });
-    this.finish(segment.rssi.length ? 'complete' : 'suspect', segment.rssi.length ? '' : '无 RSSI');
-    this.resetRun();
-  },
   onAbort(): void {
     wx.showActionSheet({ itemList: ['人流', '身体不适', '设备', '其他'], success: ({ tapIndex }) => {
       this.finish('aborted', ['人流', '身体不适', '设备', '其他'][tapIndex]);
@@ -993,7 +1118,7 @@ Page({
       this.active = null;
       this.setData({ lastRun: segment.runId, needsRetry: false });
       this.refreshProgress();
-      if (segment.task !== 'DY') void this.flush();
+      void this.flush();
     } catch (error) {
       this.setData({ issue: `本地写入失败：${message(error)}`, needsRetry: true, phase: 'idle' });
       this.stopScan();
@@ -1127,7 +1252,7 @@ Page({
     const saved = this.surveyDrafts().find((p) => p.pointId === point.pointId);
     const a = point.references?.find((wall) => wall.axis === 'X');
     const b = point.references?.find((wall) => wall.axis === 'Y');
-    this.setData({ form: {
+    this.setData({ surveyPlacementIssue: point.placementIssue ?? '', form: {
       ...this.data.form,
       anchorA: a?.label ?? '', anchorB: b?.label ?? '',
       distanceA: String(saved?.distanceA ?? a?.baseDistance ?? ''),

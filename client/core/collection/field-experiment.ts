@@ -1,6 +1,6 @@
 export const FIELD_ORIENTATIONS = ['N', 'E', 'S', 'W'] as const;
 export type FieldOrientation = typeof FIELD_ORIENTATIONS[number];
-export type FieldTask = 'CAL' | 'FP' | 'ST' | 'DY' | 'NV' | 'UT';
+export type FieldTask = 'CAL' | 'FP' | 'ST' | 'NV' | 'UT';
 export type FieldMethod = 'A' | 'B' | 'C';
 /** T4 每朝向基准窗口：到点仍未达标则延长到 FINGERPRINT_MAX_SECONDS。 */
 export const FINGERPRINT_BASE_SECONDS = 25;

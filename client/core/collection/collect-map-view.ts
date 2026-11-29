@@ -122,6 +122,11 @@ export class CollectMapView {
     return this.viewport?.floorId ?? '';
   }
 
+  /** 画布 CSS 像素尺寸（叠加层绘制时用于越界裁剪）。 */
+  get canvasSize(): { w: number; h: number } {
+    return this.size;
+  }
+
   /** 楼层列表（按 level 升序，供页面楼层按钮渲染）。 */
   get floorList(): Array<{ floorId: string; displayName: string; level: number }> {
     return floorsSortedByLevel(this.deps.floors);

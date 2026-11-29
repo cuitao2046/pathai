@@ -1,6 +1,7 @@
 /**
  * 网格指纹采集页（spec：field-collection-integration §4，v0.2.0 两层模型）：
- * - 设计层全量网格（按层过滤），按当前实际信标部署区分“可采集/当前不可采集”，
+ * - 设计层全量网格（按层过滤），按当前实际信标部署区分“可采集/预估不可采集（RF）”；
+ *   现场网格（T4）全部可采，placementIssue 仅作现场提示不阻断采集，
  *   已采点绿 + 次数角标，仅现场实际采集的点写入记录（D4）；
  * - LOD：低缩放只画 2m 底网点，放大后再显示 1m 细分点，避免整楼视图误点；
  * - 到点（现场参照物人工判定）→ 点地图网格点 → 确认卡 → 两短振
@@ -576,10 +577,10 @@ Page({
     this.mapView?.requestDraw();
   },
 
-  /** 确认到点：两短振 → 3s 快照倒计时（spec §4.2）。 */
+  /** 确认到点：两短振 → 3s 快照倒计时（spec §4.2）。placementIssue 仅作现场提示，不阻断采集。 */
   onCardConfirm(): void {
     const p = this.pendingCardPoint;
-    if (p === null || this.data.collecting || this.data.card?.placementIssue) {
+    if (p === null || this.data.collecting) {
       return;
     }
     vibrateShort();

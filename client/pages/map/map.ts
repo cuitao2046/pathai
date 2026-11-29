@@ -36,9 +36,9 @@ import {
 import { FloorMapViewport } from '../../core/map/floor-map-viewport';
 import {
   pruneScannedBeacons,
-  radarBlips,
   type ScannedBeaconState,
 } from '../../core/map/radar-blips';
+import { drawRadarBlips } from '../../core/map/radar-draw';
 import type { BeaconSample } from '../../core/ble/scan-window';
 import {
   ASR_EMPTY_TEXT,
@@ -284,7 +284,7 @@ Page({
     // 导航态（REQ-PAGE：导航融合进地图页，原独立导航页退役）
     navActive: false,
     fieldMethod: '',
-    /** 实验任务短标签（T7/T8/T9），HUD 与返回入口共用。 */
+    /** 实验任务短标签（T8/T9），HUD 与返回入口共用。 */
     fieldTaskLabel: '',
     fieldRunId: '',
     fieldCheckpoint: '',
@@ -426,6 +426,9 @@ Page({
   startupFloorApplied: false,
   /** 探测判定出的楼层：首绘视口直接使用；null = 按首层显示。 */
   startupFloorId: null as string | null,
+  /** 启动后自动定位播报：只尝试一次；拿到可信位置才播报（仅 live）。 */
+  startupPositionAnnounceStarted: false,
+  startupPositionLocated: false,
   canvasRect: { left: 0, top: 0 },
   canvasReady: false,
   canvasSize: { w: 0, h: 0 },
@@ -485,6 +488,8 @@ Page({
       headingDeg: () => this.headingDeg,
       // 查询期间的扫描帧同样点亮雷达波纹：待命态主管线未启动，样本只走这里
       onRawSample: (sample) => this.trackScannedBeacon(sample),
+      // 单次定位查询拿到可用估计：更新当前位置点，并供启动自动播报判定
+      onEstimate: (estimate) => this.onLocationEstimate(estimate),
     });
     // 启动播报序列由地图事件驱动（下载开始/就绪/过旧），必须在 bootstrap 之前订阅
     this.mapUnsubscribe = appContext.map.subscribe((event) => this.onMapEvent(event));
@@ -520,7 +525,7 @@ Page({
         });
         this.setData({
           fieldMethod: fieldRun.selection.method, fieldRunId: fieldRun.selection.runId,
-          fieldTaskLabel: fieldRun.plan.task === 'UT' ? 'T9' : fieldRun.plan.task === 'DY' ? 'T7' : 'T8',
+          fieldTaskLabel: fieldRun.plan.task === 'UT' ? 'T9' : 'T8',
           fieldSessionReady: false, fieldActualArrived: false, fieldSystemArrived: false, fieldSaving: false,
         });
         this.requestDraw();
@@ -682,6 +687,9 @@ Page({
       return;
     }
     this.startupFloorApplied = true;
+    // 探测结束（蓝牙已释放）：复用刚才那批实扫样本立刻算一拍位置，
+    // 成功则自动播报当前位置；样本不够时继续按正常窗口补采
+    this.announceStartupPosition();
     if (this.startupFloorSamples.length === 0) {
       log.info('启动楼层探测：规定时间内未采到信标，显示首层');
       return;
@@ -735,6 +743,64 @@ Page({
     this.setData({ currentFloor: floorId, currentFloorText: floorText }, () =>
       this.requestDraw(),
     );
+  },
+
+  /**
+   * 启动后自动定位并播报当前位置：仅 live（实扫三点/指纹网格），地图就绪且仍在待命态。
+   * 优先复用启动楼层探测采到的那批样本先算一拍，不够再由管线继续补采。
+   * 拿不到可信位置就保持安静（不播失败话术、不伪造位置）；每次启动只尝试一次。
+   */
+  announceStartupPosition(): void {
+    if (appContext.dataSource !== 'live' || this.startupPositionAnnounceStarted) {
+      return;
+    }
+    // 已进入语音预览/导航（或地图未就绪）时不抢定位与播报
+    if (!this.data.mapReady || this.data.navActive || this.navPhase !== 'idle') {
+      return;
+    }
+    const service = this.locationQuery;
+    if (service === null) {
+      return;
+    }
+    this.startupPositionAnnounceStarted = true;
+    this.startupPositionLocated = false;
+    void service
+      .query('location', this.startupFloorSamples)
+      .then((text) => {
+        if (text === null || !this.startupPositionLocated) {
+          log.info('启动定位未获得可信位置，不播报');
+          return;
+        }
+        if (!this.data.mapReady || this.data.navActive || this.navPhase !== 'idle') {
+          return; // 等待期间已开始预览/导航：位置播报让位
+        }
+        log.info('启动定位成功，自动播报当前位置', text);
+        this.setData({ reply: text });
+        this.speech?.enqueue(text, 'normal', null, 'map:startup-location');
+      })
+      .catch((err) => log.warn('启动定位异常', err));
+  },
+
+  /**
+   * 单次定位查询拿到可用估计：live 下更新当前位置点（三点/指纹网格实算结果），
+   * 并作为启动自动播报「是否真的定位到」的判定；mock 模式展示保持原样。
+   */
+  onLocationEstimate(estimate: PositionEstimateResponse): void {
+    const position = estimate.position;
+    if (appContext.dataSource !== 'live' || position === undefined || position === null) {
+      return;
+    }
+    if (estimate.quality !== 'reliable' && estimate.quality !== 'degraded') {
+      return;
+    }
+    this.startupPositionLocated = true;
+    this.navPosition = {
+      floorId: position.floorId ?? this.data.currentFloor,
+      x: position.x,
+      y: position.y,
+    };
+    this.navConfidence = estimate.confidence;
+    this.requestDraw();
   },
 
   // ------------------------------------------------------------------
@@ -1122,6 +1188,10 @@ Page({
 
     const fieldPlan = this.fieldRecorder?.run.plan;
     const nextFieldIndex = this.fieldRecorder?.count;
+    // 终点到达参照点（CP-END）：仅在 T8 中标记人工过线位置，不进打点清单。
+    const arrivalPoint = this.fieldRecorder?.run.plan.task === 'NV'
+      ? appContext.map.fieldSurveyPoints.find((point) => point.arrivalReference)
+      : undefined;
     for (const [index, point] of (fieldPlan?.points ?? []).entries()) {
       if (point.floorId !== vp.floorId) continue;
       const { sx, sy } = vp.toScreen(point.x, point.y);
@@ -1140,8 +1210,41 @@ Page({
       ctx.restore();
     }
 
-    // 位置点：导航态画最近可信位置（无估计则不画，不伪造）；待命态保留 mock 锚点
-    const displayPos = this.data.navActive ? this.navPosition : MOCK_POSITION;
+    // 到达参照点：绿色空心圈 + 「到」+ 门口真值连线，提示人工过线位置
+    if (arrivalPoint && arrivalPoint.floorId === vp.floorId) {
+      const door = arrivalPoint.arrivalReference!.doorTruth;
+      const doorScreen = vp.toScreen(door[0], door[1]);
+      const { sx, sy } = vp.toScreen(arrivalPoint.truth[0], arrivalPoint.truth[1]);
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = '#047857';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(doorScreen.sx, doorScreen.sy);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#ecfdf5';
+      ctx.fill();
+      ctx.strokeStyle = '#047857';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#047857';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3;
+      ctx.strokeText(arrivalPoint.pointId, sx, sy - 12);
+      ctx.fillText(arrivalPoint.pointId, sx, sy - 12);
+      ctx.restore();
+    }
+
+    // 位置点：live 只画实扫定位结果（三点/指纹网格算出的最近可信位置），
+    // 定位不到就不画，绝不用模拟锚点冒充；mock 待命态沿用模拟锚点（行为不变）
+    const displayPos =
+      appContext.dataSource === 'mock' && !this.data.navActive ? MOCK_POSITION : this.navPosition;
     if (displayPos !== null && displayPos.floorId === vp.floorId) {
       const { sx, sy } = vp.toScreen(displayPos.x, displayPos.y);
       ctx.beginPath();
@@ -1208,51 +1311,20 @@ Page({
     }
   },
 
-  /** 画扫描信标的扩散波纹：两圈错相，按信号强度配色，随样本老化衰减。 */
+  /** 画扫描信标的扩散波纹：画法下沉到 core/map/radar-draw，与巡检地图页共用。 */
   drawRadarBlips(ctx: Canvas2d, vp: FloorMapViewport): void {
-    // mock 模式不显示雷达波纹（与采集入口同一口径：仅 live 实扫）
-    if (appContext.dataSource !== 'live') {
-      return;
-    }
     const scanned = this.scannedBeacons;
-    if (scanned === null || scanned.size === 0) {
+    if (scanned === null) {
       return;
     }
-    const blips = radarBlips(scanned, Date.now());
-    if (blips.length === 0) {
-      return;
-    }
-    const { w, h } = this.canvasSize;
-    for (const blip of blips) {
-      const beacon = appContext.map.beacons.find(
-        (item) => item.beaconId === blip.beaconId,
-      );
-      if (beacon === undefined || beacon.floorId !== vp.floorId) {
-        continue;
-      }
-      const { sx, sy } = vp.toScreen(beacon.x, beacon.y);
-      if (sx < -40 || sy < -40 || sx > w + 40 || sy > h + 40) {
-        continue;
-      }
-      const color =
-        blip.strength >= 0.66 ? '#059669' : blip.strength >= 0.33 ? '#f59e0b' : '#94a3b8';
-      const core = 3 + blip.strength * 2;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      for (let ring = 0; ring < 2; ring += 1) {
-        const phase = (blip.phase + ring * 0.5) % 1;
-        ctx.globalAlpha = (1 - phase) * blip.fade * 0.85;
-        ctx.beginPath();
-        ctx.arc(sx, sy, core + 4 + phase * 22, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = blip.fade;
-      ctx.beginPath();
-      ctx.arc(sx, sy, core + 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    }
+    drawRadarBlips(ctx, {
+      scannedBeacons: scanned,
+      beacons: appContext.map.beacons,
+      toScreen: (x, y) => vp.toScreen(x, y),
+      floorId: vp.floorId,
+      size: this.canvasSize,
+      live: appContext.dataSource === 'live',
+    });
   },
 
   /** 手势期间每帧最多重绘一次；静止零重绘。 */
@@ -2789,6 +2861,15 @@ Page({
 
   /** 取消/失败/超时：不建会话，清预览状态与采集，给出可重来的提示。 */
   finishPreview(message: string): void {
+    // 幂等：预览已结束（重复超时/重复失败回调）时不再清理与播报，避免同一句重复入队叠音
+    if (
+      this.navPhase !== 'previewing' &&
+      this.navPhase !== 'awaiting-confirm' &&
+      this.navPhase !== 'awaiting-destination'
+    ) {
+      log.info('finishPreview 重复调用已忽略', { phase: this.navPhase, message });
+      return;
+    }
     this.previewToken += 1;
     this.clearPreviewTimers();
     this.clearAwaitDestinationTimer();
@@ -3062,6 +3143,7 @@ Page({
         this.uturnAnnounced = false;
         this.fieldRecorder.event('session', {
           sessionId: created.sessionId, route: created.route, turnHapticsEnabled: this.data.a11yMode === 'a11y',
+          a11yMode: this.data.a11yMode,
         });
         this.setData({ fieldSessionReady: true });
         this.updateFieldCheckpoint();
@@ -3183,7 +3265,11 @@ Page({
    */
   handleEstimate(
     estimate: PositionEstimateResponse,
-    meta?: { visibleBeaconCount: number; requestMs?: number },
+    meta?: {
+      visibleBeaconCount: number;
+      requestMs?: number;
+      beacons?: Array<{ beaconId: string; rssi: number }>;
+    },
   ): void {
     if (!this.data.fieldSystemArrived) {
       this.fieldRecorder?.event('estimate', {
@@ -3195,7 +3281,7 @@ Page({
       });
     }
     if (meta) {
-      this.recordCalibration(estimate, meta.visibleBeaconCount);
+      this.recordCalibration(estimate, meta);
     }
     const position = estimate.position;
     // 建会话前重取起点：只要能拿到可信坐标就交出去（预览/已确认/导航阶段均可能等到）
@@ -3263,14 +3349,21 @@ Page({
    * 标定模式：记录可信估计与当前导航状态（只写本地缓冲，不改算法/播报）。
    * 关闭标定模式时为零开销（启动时读取开关）。
    */
-  recordCalibration(estimate: PositionEstimateResponse, visibleBeaconCount: number): void {
+  recordCalibration(
+    estimate: PositionEstimateResponse,
+    meta: {
+      visibleBeaconCount: number;
+      beacons?: Array<{ beaconId: string; rssi: number }>;
+    },
+  ): void {
     if (!appContext.calibrationMode) {
       return;
     }
     const controller = this.controller;
     appContext.calibration.record({
       estimate,
-      visibleBeaconCount,
+      visibleBeaconCount: meta.visibleBeaconCount,
+      beacons: meta.beacons,
       instructionSequence: controller?.currentInstructionSequence ?? null,
       sessionStatus: controller?.state ?? null,
     });

@@ -19,7 +19,7 @@ function resolve(_uuid: string, _major: number, minor: number): string | null {
 }
 
 function sample(minor: number, rssi: number): StartupFloorSample {
-  return { uuid: UUID, major: 1, minor, rssi };
+  return { uuid: UUID, major: 1, minor, rssi, observedAtMs: 1_000 };
 }
 
 describe('pickStartupFloor', () => {

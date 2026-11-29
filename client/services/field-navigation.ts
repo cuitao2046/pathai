@@ -140,7 +140,11 @@ export class FieldNavigationRecorder {
   confirmArrival(): boolean {
     if (!this.segment || this.finalized || this.actualArrivalAt !== null) return false;
     this.actualArrivalAt = Date.now();
-    this.event('arrival_manual', { t: this.actualArrivalAt });
+    // 人工过线位置由地图包登记（CP-END）；只有 T8 终点到达时效使用该参照。
+    const pointId = this.run.plan.task === 'NV'
+      ? appContext.map.fieldSurveyPoints.find((point) => point.arrivalReference)?.pointId
+      : undefined;
+    this.event('arrival_manual', { t: this.actualArrivalAt, ...(pointId ? { pointId } : {}) });
     return true;
   }
 

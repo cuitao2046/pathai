@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-MAP_PACKAGE = PROJECT_ROOT / "backend" / "maps_data" / "school-building-01" / "2026-11-25.1.json"
+MAP_PACKAGE = PROJECT_ROOT / "backend" / "maps_data" / "school-building-01" / "2026-11-28.2.json"
 ROUTES_GRID = PROJECT_ROOT / "result" / "fingerprint_grid_routes.json"
 FULL_GRID = PROJECT_ROOT / "result" / "fingerprint_grid.json"
 SIM_BEACONS = PROJECT_ROOT / "result" / "simulated_beacons.json"
@@ -40,14 +40,14 @@ VIS_RADIUS_M = 15.0  # E5 -12dBm 标称覆盖半径（与选弱区口径一致�
 GRID_FULL_KEYS = [
     "fpId", "floorId", "x", "y", "regionType", "shortId", "col", "row", "isBase2m",
     "collectable", "collectable15m", "collectableWithSim", "simAddedBy", "routeTags",
-    "visible10m", "visible15m", "nearestBeaconM", "strongestRssi",
+    "visible10m", "visible15m", "nearestBeaconM", "strongestRssi", "coveringBeacons",
 ]
 
 GRID_JS_KEYS = [
     "id", "fpId", "shortId", "floor", "coordinates", "x", "y", "col", "row",
     "regionType", "priority", "source", "tier", "isBase2m",
     "collectable", "collectable15m", "collectableWithSim", "simAdded", "simAddedBy", "routeTags",
-    "visible10m", "visible15m", "nearestBeaconM", "strongestRssi",
+    "visible10m", "visible15m", "nearestBeaconM", "strongestRssi", "coveringBeacons",
     "nearNodeId", "nearNodeType",
 ]
 
@@ -104,6 +104,7 @@ def load_full_grid() -> list[dict]:
                 "visible15m": int(p.get("visible15m") or 0),
                 "nearestBeaconM": p.get("nearestBeaconM"),
                 "strongestRssi": p.get("strongestRssi"),
+                "coveringBeacons": list(p.get("coveringBeacons") or []),
             })
     out.sort(key=lambda r: (int(r["floorId"]), r["row"], r["col"]))
     return out
@@ -409,6 +410,9 @@ export interface FpGridPoint {
   visible15m: number;
   nearestBeaconM: number | null;
   strongestRssi: number | null;
+  /** 覆盖信标 ID 清单（v11 预测口径达标者：3D 斜距+含墙预测 RSSI>=-85dBm），按预测 RSSI 从强到弱；
+   *  设计层全量网格必有；现场手工网格（field-fingerprint-grid.ts）无此字段 */
+  coveringBeacons?: string[];
 }
 
 /** 补装/虚拟信标（未安装·仅仿真，不在地图包部署台账内）。 */

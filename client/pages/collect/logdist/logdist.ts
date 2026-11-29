@@ -786,12 +786,8 @@ Page({
       return;
     }
     const selected = this.selected;
-    if (selected === null) {
-      wx.showToast({ title: '请先选择信标再导出', icon: 'none' });
-      return;
-    }
-    if (store.sessionCountForBeacon(selected.beaconId) === 0) {
-      wx.showToast({ title: '当前信标还没有采集记录', icon: 'none' });
+    if (store.stats().sessionCount === 0) {
+      wx.showToast({ title: '还没有采集记录', icon: 'none' });
       return;
     }
     let device: unknown = null;
@@ -809,32 +805,55 @@ Page({
     });
     const json = JSON.stringify(data, null, 2);
     const fs = wx.getFileSystemManager();
-    const safeBeaconId = selected.beaconId.replace(/[^A-Za-z0-9_-]/g, '_');
-    const path = `${wx.env.USER_DATA_PATH}/logdist_${safeBeaconId}_${Date.now()}.json`;
-    fs.writeFile({
-      filePath: path,
+    const beaconTag =
+      data.beacons.length === 1
+        ? data.beacons[0].beacon.beaconId.replace(/[^A-Za-z0-9_-]/g, '_')
+        : `${data.beacons.length}beacons`;
+    const path = `${wx.env.USER_DATA_PATH}/logdist_${beaconTag}_${Date.now()}.json`;
+    try {
+      fs.writeFileSync(path, json, 'utf8');
+    } catch {
+      wx.showModal({ title: '导出失败', content: '写文件失败', showCancel: false });
+      return;
+    }
+    const summaryText = `信标 ${data.beacons.length} 枚（${data.beacons
+      .map((b) => b.beacon.beaconId)
+      .join('、')}）· 档位 ${data.summary.stopCount} · 会话 ${data.summary.sessionCount} · 观测 ${
+      data.summary.observationCount
+    }${warnings.length > 0 ? `\n提示：${warnings.slice(0, 3).join('；')}` : ''}\n阶段一数据 deployable=false，仅用于评审。`;
+    // 分享必须在点击的同步调用栈内发起，否则微信会静默失败（不能包在异步回调里）
+    if (wx.shareFileMessage) {
+      wx.shareFileMessage({
+        filePath: path,
+        success: () =>
+          wx.showModal({
+            title: '导出成功',
+            content: `${summaryText}${selected === null ? '' : `\n当前选中：${selected.beaconId}`}`,
+            showCancel: false,
+          }),
+        fail: (err) => {
+          const reason = (err && err.errMsg) || '未知原因';
+          wx.setClipboardData({
+            data: json,
+            success: () =>
+              wx.showModal({
+                title: '分享未完成',
+                content: `${reason}\nJSON 已复制到剪贴板，可直接粘贴发送。\n${summaryText}`,
+                showCancel: false,
+              }),
+          });
+        },
+      });
+      return;
+    }
+    wx.setClipboardData({
       data: json,
-      encoding: 'utf8',
-      success: () => {
-        wx.setClipboardData({
-          data: json,
-          success: () => {
-            try {
-              if (wx.shareFileMessage) wx.shareFileMessage({ filePath: path, fail: () => undefined });
-            } catch {
-              // 分享不可用时剪贴板兜底
-            }
-            wx.showModal({
-              title: '导出成功',
-              content: `信标 ${selected.beaconId} · 档位 ${data.summary.stopCount}/10 · 会话 ${data.summary.sessionCount} · 观测 ${data.summary.observationCount}${
-                warnings.length > 0 ? `\n提示：${warnings.slice(0, 3).join('；')}` : ''
-              }\n阶段一数据 deployable=false，仅用于评审。`,
-              showCancel: false,
-            });
-          },
-        });
-      },
-      fail: () => wx.showModal({ title: '导出失败', content: '写文件失败', showCancel: false }),
+      success: () =>
+        wx.showModal({
+          title: '已复制',
+          content: `当前环境不支持文件分享，JSON 已复制到剪贴板。\n${summaryText}`,
+          showCancel: false,
+        }),
     });
   },
 });

@@ -2159,7 +2159,8 @@ def main():
 
         def render_scheme_group(fp_fd, bc_fk, mode):
             """渲染一套方案（指纹+覆盖+信标），包进 <g class="mode-xxx"> 供模式开关显隐。"""
-            if not bc_fk:
+            # 全局模式允许只有指纹网格（无信标方案时仅渲染指纹层，与小程序全楼网格口径一致）
+            if not fp_fd and not bc_fk:
                 return
             # 房间 id -> 名称 映射（用于信标相邻房间语义展示，L4 adjacentRooms）
             room_labels = {}
@@ -2169,37 +2170,83 @@ def main():
                     room_labels[_p.get("roomId") or _r["id"]] = _p.get("label", "")
             hide = ' style="display:none"' if mode == "global" else ""
             parts.append(f'<g class="mode-{mode}" data-floor="{fk}"{hide}>\n')
-            # 指纹采集点
+            # 指纹采集点。着色：全局模式与小程序一致按 v11 采集口径
+            # （可采集蓝 / 安全节点橙 / 不可采集灰 / 补装后可采紫）；
+            # 路线模式网格未按实际部署算覆盖（collectable 恒为 false），保留区域着色。
             if fp_fd:
                 n_fp = 0
+                n_ok = 0
+                use_collectable = mode == "global" and "collectablePlan10m" in (
+                    fp_fd.get("points") or [{}])[0]
                 for p in fp_fd.get("points", []):
                     cx, cy = p["coordinates"][0], p["coordinates"][1]
                     sx, sy = tosvg(cx, cy)
                     is_safe = p.get("regionType") == "safe"
-                    col = "#FF7043" if is_safe else "#42A5F5"
+                    collectable = bool(p.get("collectablePlan10m")) if use_collectable else None
+                    sim_added = (bool(p.get("collectableWithSim")) and not collectable) if use_collectable else False
+                    if collectable is None:
+                        col = "#FF7043" if is_safe else "#42A5F5"
+                    elif collectable:
+                        col = "#FF7043" if is_safe else "#42A5F5"
+                    elif sim_added:
+                        col = "#8E24AA"
+                    else:
+                        col = "#BDBDBD"
                     r = 2.4 if is_safe else 1.8
                     prio = p.get("priority", 3)
                     src = p.get("source", "")
-                    tip = f"指纹采集点 {p.get('id','')}\\n区域：{'安全节点' if is_safe else '普通'} · 优先级 {prio} · 来源 {src}"
-                    det = {"title": f"指纹采集点 {p.get('id','')}", "rows": [
+                    cov_ids = list(p.get("coveringBeacons") or []) if use_collectable else []
+                    cov_text = "、".join(cov_ids) if cov_ids else "—"
+                    if use_collectable:
+                        if sim_added:
+                            state = "补装后可采（未安装·仅仿真）"
+                        elif collectable:
+                            state = "可采集"
+                        else:
+                            state = "不可采集"
+                    else:
+                        state = "—（路线网格未按实际部署评估覆盖）"
+                    tip = (f"指纹采集点 {p.get('id','')}\\n{state} · 覆盖信标 {len(cov_ids)} 枚"
+                           f"\\n区域：{'安全节点' if is_safe else '普通'} · 优先级 {prio} · 来源 {src}")
+                    rows = [
                         ("楼层", f"{p.get('floor','?')}F"),
-                        ("区域类型", "安全节点" if is_safe else "普通"),
+                        ("格位", f"col {p.get('col')} / row {p.get('row')}" + ("（2m 底网）" if p.get("isBase2m") else "（1m 细分）")),
+                        ("区域类型", "安全节点" if is_safe else (p.get("regionType") or "普通")),
+                    ]
+                    if use_collectable:
+                        rows += [
+                            ("采集状态", state),
+                            ("补装后可采", "是" if p.get("collectableWithSim") else "否"),
+                            ("覆盖信标数", str(len(cov_ids))),
+                            ("覆盖信标", cov_text),
+                            ("预测最强 RSSI", f"{p.get('strongestRssi')} dBm" if p.get("strongestRssi") is not None else "—"),
+                            ("最近信标距离", f"{p.get('nearestBeaconM')} m" if p.get("nearestBeaconM") is not None else "—"),
+                        ]
+                    rows += [
                         ("采集优先级", str(prio)),
                         ("来源", src),
-                    ]}
+                    ]
+                    det = {"title": f"指纹采集点 {p.get('id','')}", "rows": rows}
+                    if p.get("routeTags"):
+                        det["rows"].append(("测试路线", "、".join(p["routeTags"])))
                     if p.get("nearNodeId"):
                         det["rows"].append(("邻近节点", f"{p['nearNodeId']} ({p.get('nearNodeType','')})"))
-                    attr = info_attr({"tip": tip, "detail": det, "kind": "fingerprint", "id": p.get("id", "")})
+                    attr = info_attr({"tip": tip, "detail": det, "kind": "fingerprint", "id": p.get("id", ""),
+                                      "covBeacons": cov_ids})
+                    base_cls = "" if p.get("isBase2m") else " fp-sub1m"
                     parts.append(
-                        f'<g class="layer_fingerprint" {attr}>'
+                        f'<g class="layer_fingerprint{base_cls}" data-mode="{mode}" {attr}>'
                         f'<circle cx="{sx}" cy="{sy}" r="{r}" fill="{col}" '
                         f'fill-opacity="0.85" stroke="#fff" stroke-width="0.4"/></g>\n'
                     )
                     n_fp += 1
+                    if collectable:
+                        n_ok += 1
                 if n_fp:
-                    print(f"  [F{fk}][{mode}] 指纹网格图层: {n_fp} 个点")
+                    extra = f"（可采 {n_ok}）" if use_collectable else ""
+                    print(f"  [F{fk}][{mode}] 指纹网格图层: {n_fp} 个点{extra}")
             # 三点定位覆盖（对每指纹点按可见信标数着色；贡献点 key 带 mode 前缀避免跨方案 beaconId 冲突）
-            if fp_fd and cov_fk is not None:
+            if fp_fd and cov_fk is not None and bc_fk:
                 n_cov = 0
                 bc_id = [(b.get("beaconId", ""), (b["coordinates"][0], b["coordinates"][1])) for b in bc_fk]
                 bc_pos = {bid: xy for bid, xy in bc_id if bid}
@@ -2277,7 +2324,7 @@ def main():
                     print(f"  [F{fk}][{mode}] 三点定位覆盖图层: {n_cov} 个点")
             # 信标部署点
             n_bc = 0
-            for b in bc_fk:
+            for b in (bc_fk or []):
                 cx, cy = b["coordinates"][0], b["coordinates"][1]
                 sx, sy = tosvg(cx, cy)
                 sem = b.get("semanticTag", "")

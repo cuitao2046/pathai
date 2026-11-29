@@ -97,6 +97,10 @@ text { font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif; pointer-events
 /* 点击拓扑节点时直接可达（邻居）节点的高亮，用青色与选中节点区分 */
 .layer_topo_node.neighbor circle, .layer_topo_node.neighbor rect, .layer_topo_node.neighbor polygon { stroke: #00BCD4 !important; stroke-width: 2.6 !important; }
 .layer_fingerprint circle { cursor: pointer; }
+/* 2m 底网开关：只作用于全局模式的全楼网格（与小程序「低缩放只画 2m 底网」口径一致）；
+   取消勾选「仅显示 2m 底网」后显示全部 1m 细分点。
+   路线网格本身就是 1m 网格（isBase2m 恒为 false），不受此开关影响 */
+body.fp-base-only .mode-global .layer_fingerprint.fp-sub1m { display: none; }
 .layer_coverage circle { cursor: pointer; }
 .layer_beacon circle { cursor: pointer; }
 .layer_beacon text { font-weight: bold; pointer-events: none; }
@@ -279,6 +283,7 @@ body.show-sim-beacons .layer_sim_beacon { display: block; }
   <label><input type="checkbox" onchange="toggleLayer('tactile', this.checked)"> 盲道</label>
   <label><input type="checkbox" onchange="toggleLayer('material', this.checked)"> 地面材质</label>
   <label><input type="checkbox" onchange="toggleLayer('fingerprint', this.checked)"> 指纹网格</label>
+  <label title="与小程序一致：默认只显示 2m 底网点；取消勾选后显示全部 1m 细分点"><input type="checkbox" checked onchange="toggleFpBase(this.checked)"> 仅显示 2m 底网</label>
   <label><input type="checkbox" onchange="toggleLayer('beacon', this.checked)"> 信标部署点</label>
   <label><input type="checkbox" onchange="toggleLayer('coverage', this.checked)"> 三点定位覆盖</label>
   <label title="叠加 hazards_data 运营危险层：block 禁行（红实线）/ avoid 尽量避开（橙虚线）/ notice 仅提示（紫点线）；与覆盖、信标等图层相互独立，仅视障模式参与选路"><input type="checkbox" checked onchange="toggleLayer('hazard', this.checked)"> 危险层</label>
@@ -625,6 +630,13 @@ function srLocate(el) {
     <div class="lg-item"><div class="lg-sw" style="background:#1E88E5;border-radius:50%;width:11px;height:11px"></div>电梯（密集）</div>
     <div class="lg-item"><div class="lg-sw" style="background:#43A047;border-radius:50%;width:11px;height:11px"></div>出入口</div>
     <div class="lg-item"><div class="lg-sw" style="background:#00897B;border-radius:50%;width:11px;height:11px"></div>走廊覆盖点（路线模式）</div>
+  </div>
+  <div class="lg-sec"><div class="lg-title">指纹网格（v11 采集口径）</div>
+    <div class="lg-item"><div class="lg-sw" style="background:#42A5F5;border-radius:50%;width:11px;height:11px"></div>可采集（RSSI≥-85dBm 且 ≥3 信标）</div>
+    <div class="lg-item"><div class="lg-sw" style="background:#FF7043;border-radius:50%;width:11px;height:11px"></div>可采集 · 安全节点加密区</div>
+    <div class="lg-item"><div class="lg-sw" style="background:#BDBDBD;border-radius:50%;width:11px;height:11px"></div>不可采集</div>
+    <div class="lg-item"><div class="lg-sw" style="background:#8E24AA;border-radius:50%;width:11px;height:11px"></div>补装后可采（未安装·仅仿真）</div>
+    <div class="lg-item" style="color:#777">点击网格点查看详情：采集口径、覆盖信标 ID 清单（v11 预测口径），并高亮覆盖信标</div>
   </div>
   <div class="lg-sec"><div class="lg-title">三点定位覆盖</div>
     <div class="lg-item"><div class="lg-sw" style="background:#43A047;border-radius:50%;width:11px;height:11px"></div>≥3 信标（可三点定位）</div>

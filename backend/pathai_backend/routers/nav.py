@@ -388,9 +388,44 @@ def _nearest_on_route(
     return best
 
 
+def _snap_to_route(
+    route: RouteInfo, floor_id: str | None, x: float, y: float
+) -> tuple[float, float, float] | None:
+    """把定位点投影到同层路线折线上，返回 (x', y', 横向偏差)。
+
+    单人走廊场景下横向误差不可观（信标几乎共墙），投影可消除左右抖动；
+    横向偏差超过 `SNAP_TO_ROUTE_MAX_M` 视为已离开路线（进房间等），不做投影。
+    """
+    if floor_id is None:
+        return None
+    best: tuple[float, float, float] | None = None
+    poly = route.polyline
+    for i in range(len(poly) - 1):
+        a, b = poly[i], poly[i + 1]
+        if a.floorId != floor_id or b.floorId != floor_id:
+            continue
+        dx, dy = b.x - a.x, b.y - a.y
+        length_sq = dx * dx + dy * dy
+        if length_sq == 0:
+            candidate = (a.x, a.y, hypot(x - a.x, y - a.y))
+        else:
+            fraction = max(0.0, min(1.0, ((x - a.x) * dx + (y - a.y) * dy) / length_sq))
+            sx, sy = a.x + fraction * dx, a.y + fraction * dy
+            candidate = (sx, sy, hypot(x - sx, y - sy))
+        if best is None or candidate[2] < best[2]:
+            best = candidate
+    if best is not None and len(poly) == 1 and poly[0].floorId == floor_id:
+        best = (poly[0].x, poly[0].y, hypot(x - poly[0].x, y - poly[0].y))
+    if best is None or best[2] > SNAP_TO_ROUTE_MAX_M:
+        return None
+    return best
+
+
 #: 决策点判定为“已通过”的沿线余量。转弯指令必须保持到用户真正越过路口，
 #: 否则客户端会在路口前停止转向震动，甚至漏掉转向播报。
 DECISION_POINT_PASSED_MARGIN_M = 1.0
+#: 走廊投影上限（米）：横向偏差超过它视为已离开路线（进房间/偏航），不投影。
+SNAP_TO_ROUTE_MAX_M = 2.0
 #: recovering 恢复引导所需的连续可信更新次数：质量在阈值附近抖动时，
 #: 单拍可信就恢复会造成「恢复→再暂停」反复切换（表现为安全音频连播）。
 RECOVER_RESUME_HITS = 2
@@ -632,10 +667,13 @@ def nav_update(
         session.trusted_streak = 0
         effective = False
 
+    # 走廊投影：横向误差不可观，投影到路线折线后再用于到达/指令推进
+    snapped = _snap_to_route(route, loc.floorId, loc.x, loc.y) if effective else None
+    gx, gy = (snapped[0], snapped[1]) if snapped is not None else (loc.x, loc.y)
     if effective:
         arrival = (
             loc.floorId == dest.floor_id
-            and hypot(loc.x - dest.x, loc.y - dest.y) <= arrival_radius_m
+            and hypot(gx - dest.x, gy - dest.y) <= arrival_radius_m
         )
     else:
         arrival = False
@@ -665,14 +703,14 @@ def nav_update(
             processedSequence=body.sequence,
         )
     else:
-        near = _nearest_on_route(route, loc.floorId, loc.x, loc.y)
+        near = _nearest_on_route(route, loc.floorId, gx, gy)
         off_route = near is None or near[1] > OFF_ROUTE_M
         if off_route:
             # 重规划：从当前位置同层最近节点出发（保持目的地不变）
             floor_id = loc.floorId
             dest_place = index.places.get(session.destination_place_id)
             origin2 = origin_anchor_node(
-                index, floor_id, loc.x, loc.y,
+                index, floor_id, gx, gy,
                 toward=index.nodes.get(dest_place.nodeId) if dest_place is not None else None,
             )
             new_route, _ = plan_route(
@@ -680,7 +718,7 @@ def nav_update(
                 session.destination_place_id, UserMode(session.user_mode),
                 hazard_layer=hazard_repo.get(session.site_id, published.map_version),
                 turn_prompt_distance_m=settings.nav_turn_prompt_distance_m,
-                origin_position=(loc.floorId, loc.x, loc.y),
+                origin_position=(loc.floorId, gx, gy),
             )
             session.route_json = new_route.model_dump_json()
             session.current_index = 0
@@ -697,7 +735,7 @@ def nav_update(
         else:
             cur = session.current_index
             cur, remaining = _advance_current_index(
-                route, index, cur, loc.floorId, loc.x, loc.y,
+                route, index, cur, loc.floorId, gx, gy,
                 settings.nav_turn_prompt_distance_m,
             )
             session.current_index = cur

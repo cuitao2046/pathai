@@ -1,11 +1,13 @@
 import io
 import json
+import math
 import time
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import pytest
 from pathai_backend.fingerprint_library import ingest_export
 from pathai_backend.map_repository import MapRepository
 
@@ -68,7 +70,7 @@ def test_approval_queue_idempotency_and_export(client, auth_headers):
     result = client.get("/api/v1/export/experiment", headers=auth_headers)
     assert result.status_code == 200
     with zipfile.ZipFile(io.BytesIO(result.content)) as exported:
-        assert len(exported.namelist()) == 9
+        assert len(exported.namelist()) == 8
         info = json.loads(exported.read("manifest.json"))
         assert info["counts"]["FP"] == 1
         analysis = info["analysisConfig"]
@@ -97,24 +99,6 @@ def test_shorter_fingerprint_window_keeps_sample_and_beacon_requirements(client,
     assert upload(25_000, frames).status_code == 200
 
 
-def test_route_checkpoint_order_and_undo(client, auth_headers):
-    points = [point(f"CP{i}") for i in range(1, 9)]
-    response = client.post("/api/v1/field/plans", headers=auth_headers, json=plan("DY", points))
-    assert response.status_code == 200, response.text
-    def upload(checkpoints):
-        body = segment(task="DY", planId="plan-DY", segmentId="dy-01", orientation=None,
-                       pointId=None, checkpoints=checkpoints)
-        return client.post("/api/v1/field/segments", headers=auth_headers, json=body)
-    assert upload([dict(t=START + 1000, pointId="CP2")]).status_code == 422
-    records = [
-        dict(t=START + 1000, pointId="CP1"),
-        dict(t=START + 2300, pointId="CP1", undo=True),
-        dict(t=START + 2800, pointId="CP1"),
-        dict(t=START + 5000, pointId="CP2"),
-    ]
-    assert upload(records).status_code == 200
-
-
 def test_t8_publishes_all_route_points_in_map_order(client, app, auth_headers, maps_dir):
     version = "2026-11-20.3"
     relative = Path(SITE, f"{version}.json")
@@ -135,6 +119,36 @@ def test_t8_publishes_all_route_points_in_map_order(client, app, auth_headers, m
     assert response.status_code == 200, response.text
     published = client.get(f"{url}?day={DAY}", headers=auth_headers).json()["plans"][0]["points"]
     assert [p["pointId"] for p in published] == ids
+
+
+def test_arrival_reference_is_registered_and_kept_out_of_route_plan(client, app, auth_headers, maps_dir):
+    """CP-END 只作到达参照；T7 取 12 点、T8 取 8 点，两者都不含 CP-END。"""
+    version = "2026-11-28.1"
+    relative = Path(SITE, f"{version}.json")
+    source = Path(__file__).resolve().parents[1] / "maps_data" / relative
+    (maps_dir / relative).write_bytes(source.read_bytes())
+    app.state.map_repository = MapRepository.load(maps_dir, "http://testserver")
+    package = app.state.map_repository.get(SITE, version).pkg
+    arrival = next(point for point in package.fieldSurveyPoints if point.arrivalReference)
+    assert arrival.pointId == "CP-END" and arrival.checkpointId is None
+    reference = arrival.arrivalReference
+    assert reference.doorNodeId == "F1-TD-0014"
+    assert reference.distanceM == 2.0
+    assert math.hypot(arrival.truth[0] - reference.doorTruth[0],
+                      arrival.truth[1] - reference.doorTruth[1]) == pytest.approx(2.0, abs=0.001)
+    survey = {point.checkpointId: point for point in package.fieldSurveyPoints if point.checkpointId}
+    route = ["CP-01", "CP-02", "P-03", "CP-03", "P-04", "CP-04",
+             "P-05", "CP-05", "P-06", "CP-06", "CP-07", "CP-08"]
+    url = "/api/v1/field/plans"
+    points = [{**point(pid), "x": survey[pid].truth[0], "y": survey[pid].truth[1]} for pid in route]
+    # T8 使用完整 12 个检查点，其中 8 点参与时效计算。
+    assert client.post(url, headers=auth_headers,
+                       json={**plan("NV", points), "mapVersion": version}).status_code == 200
+    extra = [*points, {**point("CP-END"), "x": arrival.truth[0], "y": arrival.truth[1]}]
+    assert client.post(url, headers=auth_headers,
+                       json={**plan("NV", extra), "mapVersion": version}).status_code == 400
+    assert client.post(url, headers=auth_headers,
+                       json={**plan("NV", points[:-1]), "mapVersion": version}).status_code == 400
 
 
 def test_turn_timing_uses_unified_checkpoints_and_legacy_marks():
@@ -167,7 +181,7 @@ def test_t4_build_lists_current_batch_and_previous_revisions(client, auth_header
         {**plan(), "planId": "t4-first"},
         {**plan(points=[{**point("FP-1-C01"), "x": -59}]), "planId": "t4-revision"},
         {**plan(), "planId": "t4-future", "day": future},
-        plan("DY", [point(f"CP{i}") for i in range(1, 9)]),
+        plan("NV", [point(f"CP{i}") for i in range(1, 13)]),
     ]
     batches = []
     for body in bodies:
@@ -342,8 +356,9 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert c["position"] == b["position"]
     assert hit["positionSource"] == "fingerprint" and hit["fallbackReason"] is None
 
-    nv_plan = plan("NV", [point(f"CP{i}") for i in range(1, 9)])
-    assert client.post("/api/v1/field/plans", headers=auth_headers, json=nv_plan).status_code == 200
+    nv_plan = plan("NV", [point(f"CP{i}") for i in range(1, 13)])
+    nv_published = client.post("/api/v1/field/plans", headers=auth_headers, json=nv_plan)
+    assert nv_published.status_code == 200
     start_node = next(n for n in latest.pkg.floors["1"].topology.nodes if n.id == "F1-TR-0016")
     assert start_node.coordinates
     nav = client.post("/api/v1/nav/sessions", headers={**auth_headers, "Idempotency-Key": "field-test"},
@@ -382,7 +397,7 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert replay.status_code == 200, replay.text
     paired = replay.json()
     assert (paired["task"], paired["configId"]) == ("NV", "field-v1")
-    assert paired["missingPointIds"] == [f"CP{i}" for i in range(2, 9)]
+    assert paired["missingPointIds"] == [f"CP{i}" for i in range(2, 13)]
     # 挂起库：与 CP1 真值重合的 FP 点被排除，生产库不改动
     assert (paired["suspendRadiusM"], paired["suspendedFpIds"]) == (1.5, ["FP-TEST"])
     matched = paired["checkpoints"][0]["methods"]["C"]
@@ -429,19 +444,20 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert [item.get("task") for item in items] == ["NV", "ST", None]
     assert items[2]["error"]["code"] == "FIELD_RUN_NOT_FOUND"
 
-    dy_plan = plan("DY", [point(f"CP{i}") for i in range(1, 9)])
-    dy_published = client.post("/api/v1/field/plans", headers=auth_headers, json=dy_plan)
-    assert dy_published.status_code == 200
-    recorded = segment(task="DY", pointId=None, orientation=None, planId=dy_plan["planId"],
-                       batch=dy_published.json()["batch"],
-                       segmentId="A-DY-1", runId="trial-run", checkpoints=[dict(t=START + 1200, pointId="CP1")],
+    recorded = segment(task="NV", pointId=None, orientation=None, planId=nv_plan["planId"],
+                       batch=nv_published.json()["batch"], configId="field-v1", method="B",
+                       paramsVersion="field-B", status="suspect",
+                       segmentId="A-NV-2", runId="trial-run",
+                       checkpoints=[dict(t=START + 1200, pointId="CP1")],
                        rssi=[dict(t=START + 1250, beacon=b.beaconId, rssi=-50) for b in beacons])
     assert client.post("/api/v1/field/segments", headers=auth_headers, json=recorded).status_code == 200
     monkeypatch.delitem(calibration._LAST_WRITE, "field_replay")
     replay = client.post("/api/v1/field/replay", headers=auth_headers,
                          json={"configId": "field-v1", "runId": "trial-run"})
     assert replay.status_code == 200, replay.text
-    assert replay.json()["checkpoints"][0]["methods"]["C"]["errorM"] == 0
+    methods = replay.json()["checkpoints"][0]["methods"]
+    # 导航重放会排除距检查点 1.5 m 内的指纹点，C 命中 5 m 外的 FP-OTHER。
+    assert methods["C"]["errorM"] == pytest.approx(5.0, abs=0.001)
 
     replay_path = tmp_path / "replay.json"
     replay_path.write_text(json.dumps({"results": [paired, st_body]}), encoding="utf-8")

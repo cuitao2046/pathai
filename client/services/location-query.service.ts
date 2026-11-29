@@ -122,6 +122,8 @@ export interface LocationQueryDeps {
   headingDeg?: () => number | null;
   /** 原始扫描样本回调（逐帧）：供页面驱动雷达波纹等实时视觉。 */
   onRawSample?: (sample: BeaconSample) => void;
+  /** 每拍估计回调（任意质量）：供页面更新当前位置点/启动自动播报判定。 */
+  onEstimate?: (estimate: PositionEstimateResponse) => void;
 }
 
 /** 质量策略播报文本（FE-01；estimate 仅会是 reliable/degraded）。 */
@@ -254,20 +256,26 @@ export class LocationQueryService {
    * 单次查询；失败/超时按查询类型收敛为安全文案。
    * 并发进行中返回 null（调用方应忽略，不播报）。
    */
-  async query(kind: LocationQueryKind = 'location'): Promise<string | null> {
+  async query(
+    kind: LocationQueryKind = 'location',
+    seedSamples?: readonly BeaconSample[],
+  ): Promise<string | null> {
     if (this.inFlight) {
       log.warn('位置查询进行中，忽略并发请求');
       return null;
     }
     this.inFlight = true;
     try {
-      return await this.run(kind);
+      return await this.run(kind, seedSamples);
     } finally {
       this.inFlight = false;
     }
   }
 
-  private async run(kind: LocationQueryKind): Promise<string> {
+  private async run(
+    kind: LocationQueryKind,
+    seedSamples?: readonly BeaconSample[],
+  ): Promise<string> {
     const { client, map, makeSource, floorName } = this.deps;
     const tickIntervalMs = this.deps.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -294,6 +302,7 @@ export class LocationQueryService {
       headingDeg: () => (headingAvailable ? (heading as number) : null),
       onEstimate: (estimate) => {
         settled = true;
+        this.deps.onEstimate?.(estimate);
         if (kind === 'surroundings') {
           text = describeSurroundingsText(estimate, { headingAvailable });
         } else {
@@ -317,7 +326,11 @@ export class LocationQueryService {
     }, timeoutMs);
 
     try {
-      await pipeline.start('standby');
+      await pipeline.start('standby', seedSamples);
+      if (seedSamples !== undefined && seedSamples.length > 0) {
+        // 已有实扫窗口样本（如启动楼层探测的帧）：立刻上报首拍，省掉再等一个采样窗口
+        await pipeline.tick();
+      }
       while (!settled) {
         await sleep(tickIntervalMs);
         if (settled) {

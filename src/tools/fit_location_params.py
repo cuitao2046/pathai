@@ -189,74 +189,105 @@ LOGDIST_RESULT_TYPE = "positioning_calibration_logdist_result"
 #: 阶段一稳定性门槛：至少 3 个档位、10 个观测对；不满足只告警不阻断。
 LOGDIST_MIN_STOPS = 3
 LOGDIST_MIN_PAIRS = 10
+#: 单信标 A 与全局 A 的偏差容忍（dB）：全局是各信标均值，两枚信标相差 4 dB
+#: 时各自偏离约 2 dB，故 2.0 dB 等价于「信标间 A 差 ≥4 dB」告警。
+LOGDIST_BEACON_A_TOLERANCE_DB = 2.0
 
 
 def is_logdist_samples(samples: dict) -> bool:
     return samples.get("type") == LOGDIST_TYPE
 
 
+def logdist_groups(samples: dict) -> list[dict]:
+    """取信标分组：新版 ``beacons[]``（一次导出多枚信标），旧版 beacon+stops 兼容。"""
+    groups = samples.get("beacons")
+    if isinstance(groups, list) and groups:
+        return [group for group in groups if isinstance(group, dict)]
+    return [
+        {
+            "beacon": samples.get("beacon"),
+            "installHeightM": samples.get("installHeightM"),
+            "stops": samples.get("stops") or [],
+        }
+    ]
+
+
 def validate_logdist_samples(samples: dict) -> list[Pair]:
-    """校验阶段一样本并产出 OLS 观测对；单个文件只允许一枚信标。"""
+    """校验阶段一样本并产出 OLS 观测对；按信标分组，组内不允许混入其他信标。"""
     if samples.get("schemaVersion") != "1.0":
         raise CalibrationError("logdist_samples.schemaVersion 必须是 1.0")
     if samples.get("type") != LOGDIST_TYPE:
         raise CalibrationError(f"logdist_samples.type 必须是 {LOGDIST_TYPE}")
     if samples.get("deployable") is not False:
         raise CalibrationError("logdist_samples.deployable 必须是 false（阶段一不可部署）")
-    stops = samples.get("stops")
-    if not isinstance(stops, list) or not stops:
-        raise CalibrationError("logdist_samples.stops 为空")
+    groups = logdist_groups(samples)
+    if not groups:
+        raise CalibrationError("logdist_samples 不含任何信标分组")
 
-    beacon_ids: set[str] = set()
     pairs: list[Pair] = []
-    for stop in stops:
-        stop_id = stop.get("stopId")
-        horizontal = stop.get("horizontalDistanceM")
-        if not stop_id or not isinstance(horizontal, (int, float)) or horizontal < 0:
-            raise CalibrationError(f"档位缺 stopId/horizontalDistanceM：{stop_id!r}")
-        sessions = stop.get("sessions")
-        if not isinstance(sessions, list) or not sessions:
-            raise CalibrationError(f"{stop_id} 没有采样会话")
-        for session in sessions:
-            session_index = session.get("sessionIndex")
-            install_height = session.get("installHeightM", samples.get("installHeightM"))
-            if not isinstance(install_height, (int, float)):
-                raise CalibrationError(f"{stop_id} 会话缺 installHeightM")
-            for obs in session.get("observations") or []:
-                beacon_id = obs.get("beaconId")
-                if not beacon_id:
-                    raise CalibrationError(f"{stop_id} 观测缺 beaconId")
-                beacon_ids.add(str(beacon_id))
-                rssi = obs.get("rssiMedian")
-                if not isinstance(rssi, int) or not RSSI_MIN_DBM <= rssi <= RSSI_MAX_DBM:
-                    raise CalibrationError(
-                        f"{stop_id}/{beacon_id} 的 rssiMedian 越界：{rssi!r}"
+    for group in groups:
+        group_beacon = str((group.get("beacon") or {}).get("beaconId") or "")
+        group_install = group.get("installHeightM", samples.get("installHeightM"))
+        stops = group.get("stops")
+        if not isinstance(stops, list) or not stops:
+            raise CalibrationError(f"信标 {group_beacon or '未知'} 没有档位数据")
+        for stop in stops:
+            stop_id = stop.get("stopId")
+            horizontal = stop.get("horizontalDistanceM")
+            if not stop_id or not isinstance(horizontal, (int, float)) or horizontal < 0:
+                raise CalibrationError(f"档位缺 stopId/horizontalDistanceM：{stop_id!r}")
+            sessions = stop.get("sessions")
+            if not isinstance(sessions, list) or not sessions:
+                raise CalibrationError(f"{stop_id} 没有采样会话")
+            for session in sessions:
+                session_index = session.get("sessionIndex")
+                install_height = session.get("installHeightM", group_install)
+                if not isinstance(install_height, (int, float)):
+                    raise CalibrationError(f"{stop_id} 会话缺 installHeightM")
+                for obs in session.get("observations") or []:
+                    beacon_id = obs.get("beaconId")
+                    if not beacon_id:
+                        raise CalibrationError(f"{stop_id} 观测缺 beaconId")
+                    if group_beacon and str(beacon_id) != group_beacon:
+                        raise CalibrationError(
+                            f"{stop_id} 观测信标 {beacon_id} 与分组信标 {group_beacon} 不一致"
+                        )
+                    rssi = obs.get("rssiMedian")
+                    if not isinstance(rssi, int) or not RSSI_MIN_DBM <= rssi <= RSSI_MAX_DBM:
+                        raise CalibrationError(
+                            f"{stop_id}/{beacon_id} 的 rssiMedian 越界：{rssi!r}"
+                        )
+                    expected = math.sqrt(
+                        float(horizontal) ** 2 + (float(install_height) - PHONE_HEIGHT_M) ** 2
                     )
-                expected = math.sqrt(
-                    float(horizontal) ** 2 + (float(install_height) - PHONE_HEIGHT_M) ** 2
-                )
-                declared = obs.get("truthDistanceM")
-                if declared is not None and abs(float(declared) - expected) > DISTANCE_TOLERANCE_M:
-                    raise CalibrationError(
-                        f"{stop_id}/{beacon_id} 的 truthDistanceM={declared} 与档位重算 "
-                        f"{expected:.3f} m 不一致（容差 {DISTANCE_TOLERANCE_M} m）"
+                    declared = obs.get("truthDistanceM")
+                    if declared is not None and abs(float(declared) - expected) > DISTANCE_TOLERANCE_M:
+                        raise CalibrationError(
+                            f"{stop_id}/{beacon_id} 的 truthDistanceM={declared} 与档位重算 "
+                            f"{expected:.3f} m 不一致（容差 {DISTANCE_TOLERANCE_M} m）"
+                        )
+                    if expected < MIN_DISTANCE_M:
+                        raise CalibrationError(f"{stop_id} 的斜距 {expected:.2f} m 过小")
+                    pairs.append(
+                        Pair(str(stop_id), int(session_index or 0), 0, str(beacon_id), expected, rssi)
                     )
-                if expected < MIN_DISTANCE_M:
-                    raise CalibrationError(f"{stop_id} 的斜距 {expected:.2f} m 过小")
-                pairs.append(
-                    Pair(str(stop_id), int(session_index or 0), 0, str(beacon_id), expected, rssi)
-                )
-    if len(beacon_ids) > 1:
-        raise CalibrationError(f"一个文件只允许一枚信标，实际出现：{sorted(beacon_ids)}")
+    if not pairs:
+        raise CalibrationError("logdist_samples 没有任何观测对")
     return pairs
 
 
 def fit_logdist(samples_path: Path, out_path: Path) -> dict:
-    """阶段一 A/n 拟合：只产参数与质量，不产阈值、不产可部署版本。"""
+    """阶段一 A/n 拟合：全局 + 每信标分组，只产参数与质量。
+
+    一次导出可含多枚信标：全局拟合给公共 A/n、每信标分组结果用于识别
+    个体差异（增益/安装偏差），不做部署，也不推阈值。
+    """
     samples = load_json(samples_path)
     pairs = validate_logdist_samples(samples)
+    groups = logdist_groups(samples)
     fit = fit_pairs(pairs)
     stop_count = len({p.point_id for p in pairs})
+    recording_count = len({(p.beacon_id, p.point_id) for p in pairs})
     warnings: list[str] = []
     if stop_count < LOGDIST_MIN_STOPS:
         warnings.append(f"档位仅 {stop_count} 个，少于建议的 {LOGDIST_MIN_STOPS} 个")
@@ -264,6 +295,48 @@ def fit_logdist(samples_path: Path, out_path: Path) -> dict:
         warnings.append(f"观测对仅 {len(pairs)} 个，少于建议的 {LOGDIST_MIN_PAIRS} 个")
     if fit.r2 < 0.6:
         warnings.append(f"拟合 R²={fit.r2:.2f} 偏低，现场距离/朝向可能不稳定")
+
+    per_beacon: list[dict] = []
+    for group in groups:
+        beacon_id = str((group.get("beacon") or {}).get("beaconId") or "")
+        beacon_pairs = [p for p in pairs if p.beacon_id == beacon_id]
+        if not beacon_pairs:
+            continue
+        stops_for_beacon = len({p.point_id for p in beacon_pairs})
+        entry: dict = {
+            "beaconId": beacon_id,
+            "stops": stops_for_beacon,
+            "pairs": len(beacon_pairs),
+        }
+        try:
+            beacon_fit = fit_pairs(beacon_pairs)
+            entry.update(
+                {
+                    "params": {
+                        "rssiAt1mDbm": round(beacon_fit.intercept, 3),
+                        "pathLossExponent": round(beacon_fit.path_loss_n, 4),
+                    },
+                    "metrics": {
+                        "r2": round(beacon_fit.r2, 4),
+                        "rmseDb": round(beacon_fit.rmse, 3),
+                    },
+                }
+            )
+            if abs(beacon_fit.intercept - fit.intercept) >= LOGDIST_BEACON_A_TOLERANCE_DB:
+                warnings.append(
+                    f"信标 {beacon_id} 的 A={beacon_fit.intercept:.1f} dBm 与全局 "
+                    f"{fit.intercept:.1f} dBm 相差 "
+                    f"{abs(beacon_fit.intercept - fit.intercept):.1f} dB，"
+                    "可能存在增益/安装高度差异，建议按信标单独核对"
+                )
+        except CalibrationError as exc:
+            entry["error"] = str(exc)
+            warnings.append(f"信标 {beacon_id} 无法单独拟合：{exc}")
+        if stops_for_beacon < LOGDIST_MIN_STOPS:
+            warnings.append(
+                f"信标 {beacon_id} 档位仅 {stops_for_beacon} 个，少于建议的 {LOGDIST_MIN_STOPS} 个"
+            )
+        per_beacon.append(entry)
 
     sensitivity: dict | None = None
     nonzero = [p for p in pairs if p.distance_m > 1.5]
@@ -278,6 +351,11 @@ def fit_logdist(samples_path: Path, out_path: Path) -> dict:
             }
         }
 
+    session_count = sum(
+        len(stop.get("sessions") or [])
+        for group in groups
+        for stop in (group.get("stops") or [])
+    )
     doc = {
         "schemaVersion": "1.0",
         "type": LOGDIST_RESULT_TYPE,
@@ -290,6 +368,7 @@ def fit_logdist(samples_path: Path, out_path: Path) -> dict:
             "device": samples.get("device"),
             "mapVersion": samples.get("mapVersion"),
             "beacon": samples.get("beacon"),
+            "beacons": [entry["beaconId"] for entry in per_beacon],
             "installHeightM": samples.get("installHeightM"),
         },
         "model": {
@@ -303,10 +382,12 @@ def fit_logdist(samples_path: Path, out_path: Path) -> dict:
         "metrics": {
             "pairs": fit.pairs,
             "stops": stop_count,
-            "sessions": sum(len(s.get("sessions") or []) for s in samples.get("stops") or []),
+            "beaconStops": recording_count,
+            "sessions": session_count,
             "r2": round(fit.r2, 4),
             "rmseDb": round(fit.rmse, 3),
         },
+        "perBeacon": per_beacon,
         "sensitivity": sensitivity,
         "stability": {
             "stopCoverage": f"{stop_count}/10",

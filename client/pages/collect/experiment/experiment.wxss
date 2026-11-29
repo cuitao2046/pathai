@@ -14,6 +14,9 @@ textarea { height: 140rpx; }
 .fingerprint-build { margin-top: 20rpx; }
 .fingerprint-build-plan { display: flex; align-items: center; gap: 10rpx; min-height: 72rpx; }
 .muted { color: #475569; font-size: 25rpx; }
+.inspection-view-toggle { display: flex; gap: 12rpx; margin: 12rpx 0; }
+.iv-btn { flex: 1; text-align: center; padding: 14rpx 0; border-radius: 10rpx; background: #e9edf4; color: #475569; font-size: 26rpx; font-weight: 600; }
+.iv-active { color: #fff; background: #1a56db; }
 .notice { color: #854d0e; background: #fef3c7; border-radius: 12rpx; margin: 0 0 16rpx; padding: 16rpx; }
 .secondary { color: #173265; background: #e8effc; }
 .countdown { font-size: 64rpx; font-weight: 700; text-align: center; }

@@ -43,7 +43,7 @@ from shapely.strtree import STRtree
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 GEO_IN = str(BASE_DIR / "result" / "school_building_01_map_v9.geojson")
 OUT_DEFAULT = str(BASE_DIR / "result" / "fingerprint_grid.json")
-BEACON_PACKAGE = str(BASE_DIR / "backend" / "maps_data" / "school-building-01" / "2026-11-25.1.json")
+BEACON_PACKAGE = str(BASE_DIR / "backend" / "maps_data" / "school-building-01" / "2026-11-28.2.json")
 ROUTES_DEFAULT = str(BASE_DIR / "result" / "beacon_routes.json")
 SIM_BEACONS = str(BASE_DIR / "result" / "simulated_beacons.json")
 GRID_VERSION = "11.1.1"
@@ -401,6 +401,7 @@ def coverage_flags(x, y, floor_beacons, wall_model=None,
     vis10 = vis15 = rssi_ok = 0
     nearest = None
     strongest = None
+    covering: list[tuple[float, str]] = []
     for b in floor_beacons:
         dxy = dist((x, y), (b["x"], b["y"]))
         dz = float(b.get("installHeightM") or DEFAULT_INSTALL_HEIGHT_M) - PHONE_HEIGHT_M
@@ -412,6 +413,7 @@ def coverage_flags(x, y, floor_beacons, wall_model=None,
             strongest = rssi
         if rssi >= RSSI_THRESHOLD_DBM:
             rssi_ok += 1
+            covering.append((rssi, b["beaconId"]))
             if d3 <= PLAN_RADIUS_M:
                 vis10 += 1
         if d3 <= GEO_RADIUS_M:
@@ -424,6 +426,8 @@ def coverage_flags(x, y, floor_beacons, wall_model=None,
         "nearestBeaconM": round(nearest, 3) if nearest is not None else None,
         "strongestRssi": round(strongest, 1) if strongest is not None else None,
         "okBeacons": rssi_ok,
+        # 达标信标 ID 清单（v11 预测口径），按预测 RSSI 从强到弱
+        "coveringBeacons": [bid for _, bid in sorted(covering, key=lambda z: -z[0])],
         "collectablePlan10m": bool(plan_ok),
         "collectableGeo15m": bool(geo_ok),
     }
@@ -554,6 +558,8 @@ def build_floor_grid(geo_floor, floor_no, origin, beacons, route_corridors, sim_
             "visible15m": cov["visible15m"],
             "nearestBeaconM": cov["nearestBeaconM"],
             "strongestRssi": cov["strongestRssi"],
+            # 覆盖信标 ID 清单（v11 预测口径达标者，按预测 RSSI 降序）
+            "coveringBeacons": cov["coveringBeacons"],
             # 补装仿真口径（不改 collectable 语义；虚拟信标未安装）
             "collectableWithSim": sim_cov["collectableWithSim"],
             "simAdded": bool(sim_cov["collectableWithSim"] and not cov["collectablePlan10m"]),

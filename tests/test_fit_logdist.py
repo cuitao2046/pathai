@@ -70,7 +70,7 @@ class LogdistFitTest(unittest.TestCase):
         self.assertTrue(is_logdist_samples(_sample()))
         self.assertFalse(is_logdist_samples({"type": "positioning_calibration_static"}))
 
-    def test_rejects_multi_beacon(self):
+    def test_rejects_mixed_beacon_inside_group(self):
         data = _sample()
         data["stops"][0]["sessions"][0]["observations"].append(
             {
@@ -85,6 +85,37 @@ class LogdistFitTest(unittest.TestCase):
         )
         with self.assertRaises(CalibrationError):
             validate_logdist_samples(data)
+
+    def test_multi_beacon_groups_fit_globally_and_per_beacon(self):
+        stops = [1, 2, 3, 4.5, 6.5, 9]
+        primary = _sample(stops=stops)
+        secondary = _sample(beacon_id="BK-01-008", stops=stops)
+        for stop in secondary["stops"]:
+            for session in stop["sessions"]:
+                for observation in session["observations"]:
+                    observation["rssiMedian"] -= 6
+        data = primary
+        data["beacon"] = None
+        data["beacons"] = [
+            {"beacon": {"beaconId": "BK-01-007"}, "installHeightM": INSTALL_H, "stops": primary["stops"]},
+            {"beacon": {"beaconId": "BK-01-008"}, "installHeightM": INSTALL_H, "stops": secondary["stops"]},
+        ]
+        data["stops"] = []
+        pairs = validate_logdist_samples(data)
+        self.assertEqual({p.beacon_id for p in pairs}, {"BK-01-007", "BK-01-008"})
+        with tempfile.TemporaryDirectory() as tmp:
+            samples_path = Path(tmp) / "logdist_multi.json"
+            samples_path.write_text(json.dumps(data), encoding="utf-8")
+            doc = fit_logdist(samples_path, Path(tmp) / "out.json")
+        self.assertFalse(doc["deployable"])
+        self.assertEqual(len(doc["perBeacon"]), 2)
+        by_id = {entry["beaconId"]: entry for entry in doc["perBeacon"]}
+        self.assertAlmostEqual(by_id["BK-01-007"]["params"]["rssiAt1mDbm"], A_TRUE, delta=0.4)
+        self.assertAlmostEqual(by_id["BK-01-008"]["params"]["rssiAt1mDbm"], A_TRUE - 6, delta=0.4)
+        self.assertAlmostEqual(doc["params"]["pathLossExponent"], N_TRUE, delta=0.1)
+        self.assertEqual(doc["sourceSamples"]["beacons"], ["BK-01-007", "BK-01-008"])
+        # 两枚信标 A 相差 6 dB：应给出个体差异提示
+        self.assertTrue(any("BK-01-008" in w and "相差" in w for w in doc["warnings"]))
 
     def test_rejects_deployable_true(self):
         data = _sample()

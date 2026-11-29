@@ -5,7 +5,7 @@ import { FIELD_SURVEY_POINTS } from '../data/field-survey-points';
 test('candidate coordinates are recovered from all available two-wall field references', () => {
   for (const entry of FIELD_SURVEY_POINTS) {
     const point = { x: entry.truth[0], y: entry.truth[1] };
-    const refs = surveyReferences(point, entry.walls);
+    const refs = surveyReferences(point, entry.walls, entry.routeReference);
     expect(refs).toHaveLength(2);
     const [a, b] = refs;
     expect(surveyCoordinates(refs, a.baseDistance, b.baseDistance)).toEqual(point);

@@ -34,7 +34,7 @@ const log = createLogger('collect-static');
 const COLLECTION_MODES = [
   { label: 'T3 参数标定', purpose: 'calibration', key: 'col:field:t3:v1' },
   { label: 'T6 静态测试', purpose: 'static_test', key: 'col:field:t6:v1' },
-  { label: 'T7/T8 路线检查点', purpose: 'checkpoint' },
+  { label: 'T8 路线检查点', purpose: 'checkpoint' },
   { label: '原标定点与历史记录', key: 'col:static:v1' },
 ] as const;
 
@@ -91,7 +91,11 @@ interface CardData {
 
 function fieldSurveyPoints() {
   const shared = appContext.map.fieldSurveyPoints;
-  return shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
+  const points = shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
+  // 到达参照点不进打点清单，但放样时需要在「T8 路线检查点」中可查询与打点。
+  const arrival = shared.filter((point) => point.arrivalReference && !point.checkpointId)
+    .map((point) => ({ ...point, purpose: 'checkpoint' as const }));
+  return arrival.length ? [...points, ...arrival] : points;
 }
 
 Page({

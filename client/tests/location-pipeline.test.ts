@@ -151,6 +151,45 @@ describe('LocationPipeline 定位管线', () => {
     });
   }
 
+  it('带 seed 样本启动：首拍直接复用已有窗口，不再等采样窗口', async () => {
+    const pipeline = makePipeline();
+    const seed: BeaconSample[] = CATALOG.map((beacon) => ({
+      uuid: beacon.uuid as string,
+      major: beacon.major as number,
+      minor: beacon.minor as number,
+      rssi: -60,
+      observedAtMs: now - 500,
+    }));
+    await pipeline.start('standby', seed);
+    await flush();
+    expect(source.startCount).toBe(1);
+    expect(estimateRequests()).toHaveLength(0); // 灌样本本身不触发请求
+
+    await pipeline.tick();
+    await flush();
+    expect(estimateRequests()).toHaveLength(1);
+    expect(estimates).toHaveLength(1);
+    pipeline.stop();
+  });
+
+  it('过期 seed 样本被窗口老化丢弃，不当作有效窗口', async () => {
+    const pipeline = makePipeline();
+    const seed: BeaconSample[] = CATALOG.map((beacon) => ({
+      uuid: beacon.uuid as string,
+      major: beacon.major as number,
+      minor: beacon.minor as number,
+      rssi: -60,
+      observedAtMs: now - 120_000,
+    }));
+    await pipeline.start('standby', seed);
+    await flush();
+    await pipeline.tick();
+    await flush();
+    expect(estimateRequests()).toHaveLength(0);
+    expect(estimates).toHaveLength(0);
+    pipeline.stop();
+  });
+
   it('启动信标源，按待命节流 8s 首拍上报 reliable', async () => {
     const pipeline = makePipeline();
     await pipeline.start();

@@ -14,6 +14,8 @@ export interface StartupFloorSample {
   major: number;
   minor: number;
   rssi: number;
+  /** 采样时刻（毫秒）：启动定位复用这批样本时按扫描窗口老化过滤。 */
+  observedAtMs: number;
 }
 
 /** 缓存到 kv 的信标三元组目录条目（地图未加载时也能判定命中）。 */
@@ -100,6 +102,7 @@ export async function probeStartupFloorSamples(
         major: sample.major,
         minor: sample.minor,
         rssi: sample.rssi,
+        observedAtMs: sample.observedAtMs,
       });
     });
   } catch {

@@ -19,6 +19,10 @@ export interface CalibrationRecord {
   confidence: number;
   /** 本次 API-05 请求提交的可见信标数。 */
   visibleBeaconCount: number;
+  /** 本次提交的信标与 RSSI：现场定位「信号弱/被门控」时用于回溯。 */
+  beacons?: Array<{ beaconId: string; rssi: number }>;
+  /** 服务端未采用的信标（楼层不符/缺安装高度/远场门控）。 */
+  ignoredBeaconIds?: string[];
   /** 当前生效指令序号；未创建会话时为 null。 */
   instructionSequence: number | null;
   /** 客户端导航态：idle|active|recovering|arrived|ended。 */
@@ -43,6 +47,8 @@ export interface CalibrationSampleInput {
   visibleBeaconCount: number;
   instructionSequence: number | null;
   sessionStatus: string | null;
+  /** 本拍提交的信标（可选；提供时写入记录用于现场诊断）。 */
+  beacons?: Array<{ beaconId: string; rssi: number }>;
 }
 
 export class TrajectoryRecorder {
@@ -78,6 +84,13 @@ export class TrajectoryRecorder {
       instructionSequence: input.instructionSequence,
       sessionStatus: input.sessionStatus,
     };
+    if (input.beacons !== undefined) {
+      record.beacons = input.beacons.map((b) => ({ beaconId: b.beaconId, rssi: b.rssi }));
+    }
+    const ignored = input.estimate.ignoredBeaconIds;
+    if (Array.isArray(ignored) && ignored.length > 0) {
+      record.ignoredBeaconIds = [...ignored];
+    }
     this.records.push(record);
     if (this.records.length > this.maxRecords) {
       this.records.splice(0, this.records.length - this.maxRecords);

@@ -177,6 +177,14 @@ class SurveyRouteReference(_AllowExtraModel):
     distanceM: float = Field(gt=0)
 
 
+class ArrivalReference(_AllowExtraModel):
+    """终点到达参照：房间目的地的门洞真值，以及沿路线回退的到达参照点距离。"""
+
+    doorNodeId: str
+    doorTruth: tuple[float, float]
+    distanceM: float = Field(gt=0)
+
+
 class FieldSurveyPoint(_AllowExtraModel):
     pointId: str
     floorId: str
@@ -188,6 +196,8 @@ class FieldSurveyPoint(_AllowExtraModel):
     #: T9 独立检查点：只进入反向掉头任务清单，不影响 T8 的检查点顺序与数量。
     uturnCheckpoint: bool = False
     routeReference: SurveyRouteReference | None = None
+    #: 终点到达参照点：不进 T7/T8 打点清单，只用于人工过线与系统判定的对齐复核。
+    arrivalReference: ArrivalReference | None = None
     walls: list[dict] = Field(min_length=1, max_length=2)
 
     @model_validator(mode="after")

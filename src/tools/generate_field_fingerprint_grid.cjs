@@ -206,15 +206,18 @@ for(const p of grid.floors['1'].points){
  if(clearance(x,y)<.5)issues.push('离墙净距不足 0.50 m');
  if(!a||!b)issues.push('缺少可直测且不穿门的双墙参照');
  if(junctionLobby&&inside(x,y,junctionLobby.geometry.coordinates[0]))issues.push('公共门厅采集边界待确认');
- const collectable=issues.length===0;
+ // 采集口径（2026-11-27 明确）：公共区域（走廊/门厅/大厅）均可采集；
+ // 净距/双墙参照/门厅边界等放置类问题仅作现场提示（placementIssue），不再作为
+ // collectable 硬门槛——collectable 只由 RF 覆盖口径决定（进入循环的点均已过 RF 过滤）。
+ const collectable=true;
  points.push({
   fpId:p.fpId,floorId:'1',x,y,regionType:region??'normal',shortId:p.shortId,
-  col:p.col,row:p.row,isBase2m,collectable,collectable15m:collectable&&p.collectableGeo15m,
-  collectableWithSim:collectable,simAddedBy:[],routeTags:distanceToRoute(x,y)<=2?['R1']:[],
+  col:p.col,row:p.row,isBase2m,collectable,collectable15m:p.collectableGeo15m,
+  collectableWithSim:true,simAddedBy:[],routeTags:distanceToRoute(x,y)<=2?['R1']:[],
   visible10m:p.visible10m,visible15m:p.visible15m,nearestBeaconM:p.nearestBeaconM,strongestRssi:p.strongestRssi,
   references:[a,b].filter(Boolean).map(({id,direction,distanceM,hitX,hitY})=>({id,direction,distanceM,hitX,hitY})),
   wallProbes,
-  ...(collectable?{}:{placementIssue:issues.join(' · ')}),
+  ...(issues.length?{placementIssue:issues.join(' · ')}:{}),
  });
 }
 console.log('public coverage / ready / route priority:',points.length,
@@ -233,7 +236,7 @@ const output=[
  '',
  'type WallReference = { id: string; direction: string; distanceM: number; hitX: number; hitY: number };',
  'type WallProbe = Partial<WallReference> & { direction: string; status: string; doorId?: string };',
- "export const FIELD_GRID_VERSION = 't4-f1-20261119.2';",
+ "export const FIELD_GRID_VERSION = 't4-f1-20261127.2';",
  'export const FIELD_FINGERPRINT_GRID: Array<FpGridPoint & { references: WallReference[]; wallProbes: WallProbe[]; placementIssue?: string }> = [',
  ...points.map(p=>'  '+JSON.stringify(p)+','),
  '];','',

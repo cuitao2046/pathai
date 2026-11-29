@@ -49,6 +49,12 @@
   padding: 12rpx;
 }
 
+.card-hint.warn {
+  color: #92400e;
+  background: #fef3c7;
+  font-weight: 500;
+}
+
 .card-actions {
   display: flex;
   gap: 16rpx;

@@ -2,8 +2,8 @@
 // 数据来源：result/ble_deployment.json（坐标唯一来源）
 module.exports = {
   "VENUE_ID": "school-building-01",
-  "MAP_VERSION": "2026-11-25.1",
-  "LEDGER_SHA256": "b3cf382a3669bf0a7e3b81f1f8a61b497ceae28ed01d1fb47c28042aa2da8aff",
+  "MAP_VERSION": "2026-11-28.2",
+  "LEDGER_SHA256": "51e48fa68e941d1a75d1c108649e9025b1266da62fc9f6eb607e219627ecf89b",
   "WINDOW_MS": 2000,
   "UUIDS": [
     "B9407F30-F5F8-466E-AFF9-25556B57FE6D"
@@ -67,7 +67,7 @@ module.exports = {
     {
       "beaconId": "BK-01-010",
       "floor": 1,
-      "x": -63.44,
+      "x": -63.984,
       "y": -21.67,
       "installHeightM": 2.5,
       "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",
@@ -254,7 +254,7 @@ module.exports = {
     {
       "beaconId": "BK-01-024",
       "floor": 1,
-      "x": -47.51,
+      "x": -48.538,
       "y": 5.69,
       "installHeightM": 2.5,
       "uuid": "B9407F30-F5F8-466E-AFF9-25556B57FE6D",

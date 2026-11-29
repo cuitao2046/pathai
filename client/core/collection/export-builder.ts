@@ -149,6 +149,26 @@ interface LogdistExportStop {
   sessions: LogdistSession[];
 }
 
+export interface LogdistExportSummary {
+  stopCount: number;
+  sessionCount: number;
+  observationCount: number;
+}
+
+/** 单枚信标的分组：一次导出的数据按采集时的 beaconId 归组。 */
+export interface LogdistExportBeaconGroup {
+  beacon: {
+    beaconId: string;
+    /** 仅当前选中信标带 uuid/major/minor（store 只保留最后一次选择）。 */
+    uuid: string | null;
+    major: number | null;
+    minor: number | null;
+  };
+  installHeightM: number;
+  stops: LogdistExportStop[];
+  summary: LogdistExportSummary;
+}
+
 export interface LogdistExportData {
   schemaVersion: '1.0';
   type: 'positioning_calibration_logdist';
@@ -159,19 +179,24 @@ export interface LogdistExportData {
   operator: string;
   device: string | null;
   mapVersion: string | null;
+  /** 旧字段：仅在只采到一枚信标且带完整三元组时填充，其余为 null。 */
   beacon: LogdistBeacon | null;
   installHeightM: number;
   phoneHeightM: number;
   model: { form: 'log_distance'; expression: string };
+  /** 旧字段：与 beacon 同时填充；多点导出时为 []，以 beacons 为准。 */
   stops: LogdistExportStop[];
-  summary: { stopCount: number; sessionCount: number; observationCount: number };
+  /** 多点采集：按信标分组的档位会话（拟合工具优先读这里）。 */
+  beacons: LogdistExportBeaconGroup[];
+  summary: LogdistExportSummary;
 }
 
 /**
  * 对数等距导出：与静态标定完全独立 schema，deployable 恒为 false。
  * 斜距直接取会话观测里的 truthDistanceM（采集时按档位与安装高度快照计算）。
- * 只导出当前选中信标的会话：切换信标后各自导出，避免一个文件混入多枚信标
- * （fit_location_params.py 对单文件只允许一枚信标）。
+ * 一次导出包含全部已采信标：按会话的 beaconId 归组到 beacons[]，
+ * 拟合工具据此做全局 A/n + 每信标分组对比；只采到一枚信标时同时填充
+ * 旧字段 beacon/stops，保持单信标文件的向后兼容。
  */
 export function buildLogdistExport(
   store: LogdistStore,
@@ -179,59 +204,76 @@ export function buildLogdistExport(
 ): { data: LogdistExportData; warnings: string[] } {
   const warnings: string[] = [];
   const total = store.stats();
-  if (total.stopCount === 0) {
+  if (total.sessionCount === 0) {
     warnings.push('还没有任何档位会话');
   }
 
-  const selectedId = store.beacon?.beaconId ?? null;
-  let omittedSessions = 0;
+  const selected = store.beacon;
   const views = store.views();
-  const stops: LogdistExportStop[] = store
-    .allStops()
-    .map((rec) => {
-      const sessions =
-        selectedId === null
-          ? rec.sessions
-          : rec.sessions.filter((s) => s.beaconId === selectedId);
-      omittedSessions += rec.sessions.length - sessions.length;
-      if (sessions.length === 0) {
-        return null;
-      }
-      const view = views.find((v) => v.horizontalDistanceM === rec.horizontalDistanceM);
-      return {
+  const grouped = new Map<string, LogdistExportStop[]>();
+  for (const rec of store.allStops()) {
+    const view = views.find((v) => v.horizontalDistanceM === rec.horizontalDistanceM);
+    const slantDistanceM = view?.slantDistanceM ?? 0;
+    const byBeacon = new Map<string, LogdistSession[]>();
+    for (const session of rec.sessions) {
+      const beaconId = session.beaconId || selected?.beaconId || '';
+      const list = byBeacon.get(beaconId) ?? [];
+      list.push(session);
+      byBeacon.set(beaconId, list);
+    }
+    for (const [beaconId, sessions] of byBeacon) {
+      const stops = grouped.get(beaconId) ?? [];
+      stops.push({
         stopId: rec.stopId,
         horizontalDistanceM: rec.horizontalDistanceM,
-        slantDistanceM: view?.slantDistanceM ?? 0,
+        slantDistanceM,
         sessions,
-      };
-    })
-    .filter((rec): rec is LogdistExportStop => rec !== null);
+      });
+      grouped.set(beaconId, stops);
+    }
+  }
 
-  const summary = stops.reduce(
-    (acc, stop) => ({
-      stopCount: acc.stopCount + 1,
-      sessionCount: acc.sessionCount + stop.sessions.length,
-      observationCount:
-        acc.observationCount +
-        stop.sessions.reduce((n, session) => n + session.observations.length, 0),
+  const beacons: LogdistExportBeaconGroup[] = [...grouped.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([beaconId, stops]) => {
+      const ordered = [...stops].sort((a, b) => a.horizontalDistanceM - b.horizontalDistanceM);
+      return {
+        beacon: {
+          beaconId,
+          uuid: selected?.beaconId === beaconId ? selected.uuid : null,
+          major: selected?.beaconId === beaconId ? selected.major : null,
+          minor: selected?.beaconId === beaconId ? selected.minor : null,
+        },
+        installHeightM: store.installHeightM,
+        stops: ordered,
+        summary: summarizeStops(ordered),
+      };
+    });
+
+  const summary = beacons.reduce<LogdistExportSummary>(
+    (acc, group) => ({
+      stopCount: acc.stopCount + group.summary.stopCount,
+      sessionCount: acc.sessionCount + group.summary.sessionCount,
+      observationCount: acc.observationCount + group.summary.observationCount,
     }),
     { stopCount: 0, sessionCount: 0, observationCount: 0 },
   );
 
-  if (selectedId !== null && total.stopCount > 0 && summary.sessionCount === 0) {
-    warnings.push(`当前信标 ${selectedId} 还没有档位会话`);
+  for (const group of beacons) {
+    const id = group.beacon.beaconId;
+    if (group.summary.stopCount < 3) {
+      warnings.push(`信标 ${id} 已采档位 ${group.summary.stopCount} 个，少于 3 个，A/n 拟合不稳定`);
+    }
+    if (group.summary.sessionCount < group.summary.stopCount * 3) {
+      warnings.push(`信标 ${id} 部分档位会话少于 3 次，建议每档 3 次以上`);
+    }
   }
-  if (summary.stopCount > 0 && summary.stopCount < 3) {
-    warnings.push('已采档位少于 3 个，A/n 拟合不稳定');
-  }
-  if (summary.stopCount > 0 && summary.sessionCount < summary.stopCount * 3) {
-    warnings.push('部分档位会话少于 3 次，建议每档 3 次以上');
-  }
-  if (omittedSessions > 0) {
-    warnings.push(
-      `另有 ${omittedSessions} 次会话属于其他信标，未包含在本次导出；请切换信标后单独导出`,
-    );
-  }
+
+  // 向后兼容：只有一枚信标且带完整三元组时才填旧字段。
+  const single =
+    beacons.length === 1 && beacons[0].beacon.uuid !== null
+      ? beacons[0]
+      : null;
 
   return {
     data: {
@@ -243,18 +285,40 @@ export function buildLogdistExport(
       operator: meta.operator,
       device: meta.device,
       mapVersion: meta.mapVersion,
-      beacon: store.beacon,
+      beacon:
+        single === null
+          ? null
+          : {
+              beaconId: single.beacon.beaconId,
+              uuid: single.beacon.uuid as string,
+              major: single.beacon.major as number,
+              minor: single.beacon.minor as number,
+            },
       installHeightM: store.installHeightM,
       phoneHeightM: store.phoneHeightM,
       model: {
         form: 'log_distance',
         expression: 'RSSI = A - 10 * n * log10(d)',
       },
-      stops,
+      stops: single === null ? [] : single.stops,
+      beacons,
       summary,
     },
     warnings,
   };
+}
+
+function summarizeStops(stops: LogdistExportStop[]): LogdistExportSummary {
+  return stops.reduce<LogdistExportSummary>(
+    (acc, stop) => ({
+      stopCount: acc.stopCount + 1,
+      sessionCount: acc.sessionCount + stop.sessions.length,
+      observationCount:
+        acc.observationCount +
+        stop.sessions.reduce((n, session) => n + session.observations.length, 0),
+    }),
+    { stopCount: 0, sessionCount: 0, observationCount: 0 },
+  );
 }
 
 export interface FpExportData {

@@ -45,7 +45,7 @@ beforeEach(() => {
 
 function segment(): FieldSegment {
   return {
-    segmentId: 'batch-dy-001', runId: 'run-1', task: 'DY', batch: 'batch', part: 1,
+    segmentId: 'batch-nv-001', runId: 'run-1', task: 'NV', batch: 'batch', part: 1,
     startedAtEpoch: 1000, endedAtEpoch: 481000, mapVersion: 'map-1', paramsVersion: 'params-1',
     deviceId: 'device-1', status: 'complete', rssi: [{ t: 1200, beacon: 'b-1', rssi: -61 }],
     checkpoints: [],
@@ -101,7 +101,7 @@ test('low disk space preserves the last draft and does not block acknowledged up
   const store = new FieldOutbox('operator');
   store.saveDraft(data);
   store.enqueue('segments', data.segmentId, data);
-  const next = { ...data, segmentId: 'batch-dy-002' };
+  const next = { ...data, segmentId: 'batch-nv-002' };
   store.enqueue('segments', next.segmentId, next);
   failWrite = () => true;
   expect(() => store.saveDraft({ ...data, endedAtEpoch: 481001 })).toThrow('no space');
@@ -149,7 +149,6 @@ test('calibration and grid durations are distinct and undo keeps the checkpoint 
   for (const task of ['FP', 'ST'] as const) {
     expect(fieldSteps(task, true).map((s) => s.duration)).toEqual([10, 10, 10, 10]);
   }
-  expect(fieldSteps('DY', true)).toEqual(fieldSteps('DY'));
   expect(checkpointCount([
     { pointId: 'CP1', t: 1, undo: false },
     { pointId: 'CP1', t: 2, undo: true },

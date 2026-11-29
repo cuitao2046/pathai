@@ -159,7 +159,7 @@ if ($null -eq $udpOwner) {
 
 Write-Host ''
 Write-Host '=== 3. 健康与接口 ===' -ForegroundColor Cyan
-$lanIp = '192.168.1.28'
+$lanIp = '10.85.175.188'
 try {
     $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |

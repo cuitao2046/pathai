@@ -30,7 +30,7 @@
       <view class="legend-item"><view class="dot collectable"></view><text>可采集（只采这些）</text></view>
       <view class="legend-item"><view class="dot route"></view><text>路线点（优先）</text></view>
       <view class="legend-item" wx:if="{{simPreview}}"><view class="dot sim"></view><text>仅补装仿真可采（未安装）</text></view>
-      <view class="legend-item"><view class="dot blind"></view><text>当前不可采集</text></view>
+      <view class="legend-item"><view class="dot blind"></view><text>预估不可采集（RF）</text></view>
       <view class="legend-item"><view class="dot done"></view><text>已采集</text></view>
     </view>
     <view class="filter-group" aria-label="点位筛选">
@@ -104,12 +104,12 @@
     <view class="card-row" wx:for="{{card.wallReferences}}" wx:key="*this">
       <text class="label wall-label-{{index}}">参考墙 {{index === 0 ? 'A' : 'B'}}</text><text>{{item}}</text>
     </view>
-    <view class="card-hint" wx:if="{{card.placementIssue}}">{{card.placementIssue}}</view>
-    <view class="card-hint" wx:else>确认已到达点位后开始 3 秒倒计时，期间请原地站立。</view>
+    <view class="card-hint warn" wx:if="{{card.placementIssue}}">现场提示：{{card.placementIssue}}</view>
+    <view class="card-hint">确认已到达点位后开始 3 秒倒计时，期间请原地站立。</view>
     <view class="card-actions">
       <button class="btn ghost" bindtap="onCardCancel" aria-label="取消">取消</button>
       <button class="btn ghost" bindtap="onManageRecords" aria-label="记录管理">管理</button>
-      <button class="btn primary" disabled="{{card.placementIssue !== ''}}" bindtap="onCardConfirm" aria-label="确认到点，开始快照">确认采集</button>
+      <button class="btn primary" bindtap="onCardConfirm" aria-label="确认到点，开始快照">确认采集</button>
     </view>
   </view>
 

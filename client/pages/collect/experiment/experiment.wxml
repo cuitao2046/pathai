@@ -32,6 +32,7 @@
         </block>
         <view class="row"><text>{{progressText}}</text><text>待补传 {{pending}}</text></view>
         <view wx:if="{{taskIndex === 1 && !trial && makeup.length}}" class="muted">当前清单待补采 {{makeup.length}} 点。</view>
+        <view wx:if="{{taskIndex === 1 && !trial && fpBuildHint}}" class="muted" aria-live="polite">{{fpBuildHint}}</view>
         <button wx:if="{{taskIndex >= 3}}" class="primary" disabled="{{busy || needsRetry || !points.length}}" bindtap="onStart">开始路线</button>
       </view>
       <view wx:if="{{taskIndex < 3}}" class="panel point-map-panel">
@@ -54,6 +55,8 @@
       <view wx:if="{{taskIndex < 3 && selectedPointId}}" class="point-menu">
         <view class="row"><text class="point-menu-title">{{selectedPointId}}</text>
           <button class="point-menu-close" bindtap="closePointMenu">关闭</button></view>
+        <view wx:if="{{selectedCoords}}" class="muted">坐标 {{selectedCoords}}</view>
+        <view wx:if="{{selectedPlacementIssue}}" class="muted">现场提示：{{selectedPlacementIssue}}</view>
         <view wx:for="{{selectedWalls}}" wx:for-index="wallIndex" wx:key="label" class="row point-wall">
           <text class="{{wallIndex === 0 ? 'wall-a' : 'wall-b'}}">{{wallIndex === 0 ? 'A' : 'B'}} · {{item.label}}</text>
           <text>{{item.distanceM}} m</text>
@@ -100,20 +103,40 @@
       </view>
       <view wx:if="{{phase === 'record'}}" class="panel">
         <view class="row"><text>{{checkpointText}}</text><text>已录 {{frames}} 条 RSSI</text></view>
-        <block wx:if="{{taskIndex >= 3}}">
-          <button class="primary mark" bindtap="onMark">打点</button>
-          <button wx:if="{{undo}}" class="secondary" bindtap="onUndo">撤销</button>
-          <button class="secondary" bindtap="onFinishRoute">结束路线</button>
-        </block>
         <button class="secondary" bindlongpress="onAbort">长按中止</button>
       </view>
       <view wx:else class="panel"><button class="secondary" bindtap="onAbort">取消准备</button></view>
     </block>
 
     <block wx:if="{{tab === 1}}">
-      <view class="panel"><view class="row"><text>{{beacons.length}} 枚规划信标</text><text>{{scanText}}</text></view>
-        <button class="secondary" bindtap="onScan">开始扫描</button>
-        <button class="secondary" bindtap="onExportInspections">导出台账</button>
+      <view class="panel">
+        <view class="row"><text>{{beacons.length}} 枚规划信标</text><text>{{scanText}}</text></view>
+        <view class="inspection-view-toggle">
+          <view class="iv-btn {{inspectionView === 'list' ? 'iv-active' : ''}}" data-view="list" bindtap="onInspectionView">列表</view>
+          <view class="iv-btn {{inspectionView === 'map' ? 'iv-active' : ''}}" data-view="map" bindtap="onInspectionView">地图</view>
+        </view>
+        <view class="row">
+          <button class="secondary" bindtap="onScan">开始扫描</button>
+          <button class="secondary" bindtap="onExportInspections">导出台账</button>
+        </view>
+      </view>
+      <view wx:if="{{inspectionView === 'map'}}" class="panel point-map-panel">
+        <view class="point-map-wrap">
+          <canvas type="2d" id="inspectionMap" class="point-map"
+            catchtouchstart="onInspectionMapTouchStart" catchtouchmove="onInspectionMapTouchMove"
+            catchtouchend="onInspectionMapTouchEnd" catchtouchcancel="onInspectionMapTouchCancel"
+            aria-label="信标巡检雷达地图" />
+          <view class="map-tools map-tools--left point-map-tools" aria-label="地图缩放控制">
+            <view class="zoom-hit" aria-role="button" bindtap="onInspectionMapZoomIn" aria-label="放大地图"><view class="zoom-face">＋</view></view>
+            <view class="zoom-hit" aria-role="button" bindtap="onInspectionMapZoomOut" aria-label="缩小地图"><view class="zoom-face">－</view></view>
+            <view class="zoom-hit" aria-role="button" bindtap="onInspectionMapFit" aria-label="回到全图"><view class="zoom-face">全图</view></view>
+          </view>
+        </view>
+        <view wx:if="{{inspectionMapFloors.length > 1}}" class="point-map-floors">
+          <button wx:for="{{inspectionMapFloors}}" wx:key="floorId" data-floor="{{item.floorId}}" bindtap="onInspectionMapFloor"
+            class="{{inspectionMapFloor === item.floorId ? 'primary' : 'secondary'}}">{{item.displayName}}</button>
+        </view>
+        <view class="muted" style="margin-top:12rpx">波纹 = 实时扫到的信标；点选信标可登记巡检{{demo ? '（模拟数据不显示波纹）' : ''}}</view>
       </view>
       <view class="panel" wx:if="{{selectedBeacon}}">
         <view>{{selectedBeacon}}</view>
@@ -123,11 +146,13 @@
         <textarea data-field="note" value="{{form.note}}" placeholder="异常、设备设置或拆除说明" bindinput="onInput" maxlength="500" />
         <button class="primary" disabled="{{demo}}" bindtap="onInspection">保存巡检记录</button>
       </view>
-      <button class="beacon" wx:for="{{beacons}}" wx:key="id" data-id="{{item.id}}" bindtap="onBeacon">
-        <view class="row"><text class="{{item.seen ? 'seen' : 'not-seen'}}">{{item.seen ? '●' : '○'}} {{item.id}}</text>
-          <text>{{item.rssi === null ? '—' : item.rssi + ' dBm'}}</text></view>
-        <view class="row muted"><text>{{item.name}}</text><text>{{item.last}}</text></view>
-      </button>
+      <block wx:if="{{inspectionView === 'list'}}">
+        <button class="beacon" wx:for="{{beacons}}" wx:key="id" data-id="{{item.id}}" bindtap="onBeacon">
+          <view class="row"><text class="{{item.seen ? 'seen' : 'not-seen'}}">{{item.seen ? '●' : '○'}} {{item.id}}</text>
+            <text>{{item.rssi === null ? '—' : item.rssi + ' dBm'}}</text></view>
+          <view class="row muted"><text>{{item.name}}</text><text>{{item.last}}</text></view>
+        </button>
+      </block>
     </block>
 
     <block wx:if="{{tab === 2}}">
@@ -139,6 +164,7 @@
           <button class="secondary survey-map-open" disabled="{{!pointLabels.length}}" bindtap="onOpenSurveyMap">地图选点</button>
         </view>
         <view class="muted">候选坐标 {{points[pointIndex].x}}, {{points[pointIndex].y}} · 已登记 {{drafts}} 点</view>
+        <view wx:if="{{surveyPlacementIssue}}" class="muted">现场提示：{{surveyPlacementIssue}}</view>
         <view class="muted">{{surveyDisplay.base}}</view>
         <view wx:if="{{surveyDisplay.baseDistances}}" class="muted">{{surveyDisplay.baseDistances}}</view>
         <view class="select">测距参照 A：{{form.anchorA || '缺少 X 方向参考墙'}}</view>
@@ -190,10 +216,10 @@
         </view>
         <button class="secondary" disabled="{{demo || busy || fingerprintBuildLoading || !fingerprintBuildCount}}" bindtap="onBuildFingerprint">从正式 T4 数据建库</button>
         <picker wx:if="{{configLabels.length}}" mode="selector" range="{{configLabels}}" value="{{configIndex}}" bindchange="onConfig">
-          <view class="select">T7 试走重放配置 {{configLabels[configIndex]}} ▾</view>
+          <view class="select">重放配置 {{configLabels[configIndex]}} ▾</view>
         </picker>
         <view class="muted">T8 重放沿用该轮实际使用的冻结配置。</view>
-        <input data-field="replayRun" value="{{form.replayRun}}" placeholder="{{lastRun || '已上传的 T8 或 T7 路线编号'}}" bindinput="onInput" maxlength="128" />
+        <input data-field="replayRun" value="{{form.replayRun}}" placeholder="{{lastRun || '已上传的 T8 路线编号'}}" bindinput="onInput" maxlength="128" />
         <button class="secondary" disabled="{{demo || busy}}" bindtap="onReplay">重放 A/B/C</button>
         <text wx:if="{{replayText}}" class="result" selectable>{{replayText}}</text>
       </view>

@@ -155,7 +155,7 @@ describe('buildLogdistExport', () => {
     expect(warnings.some((w) => w.includes('少于 3 个'))).toBe(true);
   });
 
-  it('切换信标后只导出当前信标会话，并提示其他信标记录', () => {
+  it('多次切换信标后一次导出全部信标分组', () => {
     const k = kv<LogdistPersist>();
     const store = new LogdistStore(k.load, k.save);
     store.selectBeacon({ beaconId: 'BK-01-007', uuid: 'u', major: 1, minor: 7 });
@@ -178,11 +178,16 @@ describe('buildLogdistExport', () => {
       appVersion: '1.0.0',
       mapVersion: '2026-11-08.2',
     });
-    expect(data.beacon?.beaconId).toBe('BK-01-008');
-    expect(data.stops.map((s) => s.stopId)).toEqual(['LD-01']);
-    expect(data.stops[0].sessions[0].beaconId).toBe('BK-01-008');
-    expect(data.summary).toEqual({ stopCount: 1, sessionCount: 1, observationCount: 1 });
-    expect(warnings.some((w) => w.includes('其他信标'))).toBe(true);
+    expect(data.beacons.map((g) => g.beacon.beaconId)).toEqual(['BK-01-007', 'BK-01-008']);
+    expect(data.beacons[0].stops.map((s) => s.stopId)).toEqual(['LD-00']);
+    expect(data.beacons[1].stops.map((s) => s.stopId)).toEqual(['LD-01']);
+    expect(data.beacons[1].stops[0].sessions[0].beaconId).toBe('BK-01-008');
+    expect(data.summary).toEqual({ stopCount: 2, sessionCount: 2, observationCount: 2 });
+    // 多点导出时不填旧字段，避免消费方误读为单信标文件
+    expect(data.beacon).toBeNull();
+    expect(data.stops).toEqual([]);
+    expect(warnings.some((w) => w.includes('其他信标'))).toBe(false);
+    expect(warnings.some((w) => w.includes('BK-01-007') && w.includes('少于 3 个'))).toBe(true);
   });
 
   it('无记录时给出提示', () => {

@@ -54,7 +54,12 @@ export interface LocationPipelineOptions {
   /** 已完成的一拍估计（任意 quality；unreliable/lost 时 position 可能为空）。 */
   onEstimate: (
     estimate: PositionEstimateResponse,
-    meta: { visibleBeaconCount: number; requestMs: number },
+    meta: {
+      visibleBeaconCount: number;
+      requestMs: number;
+      /** 本拍实际提交的信标与 RSSI（标定模式/现场诊断用）。 */
+      beacons: Array<{ beaconId: string; rssi: number }>;
+    },
   ) => void;
   /** 本拍没有可用估计（请求失败/响应异常；导航档信标不足也走这里）。 */
   onUnusable: (err: ApiClientError) => void;
@@ -94,13 +99,25 @@ export class LocationPipeline {
     return this.running;
   }
 
-  async start(mode: PipelineMode = 'standby'): Promise<void> {
+  /**
+   * 启动管线。
+   * `seedSamples` 为调用方已采集的实扫窗口样本（如启动楼层探测的那批帧）：
+   * 先灌入聚合器，调用方随后的第一拍就能直接上报，不必再等一个完整扫描窗口。
+   * 样本按 observedAtMs 参与窗口老化，过期样本会被自然丢弃。
+   */
+  async start(
+    mode: PipelineMode = 'standby',
+    seedSamples: readonly BeaconSample[] = [],
+  ): Promise<void> {
     if (this.running) {
       return;
     }
     const generation = ++this.generation;
     this.running = true;
     this.aggregator = new ScanWindowAggregator(this.opts.windowMs);
+    for (const sample of seedSamples) {
+      this.aggregator.push(sample);
+    }
     this.lastFloorId = null;
     this.mode = mode;
     try {
@@ -313,6 +330,7 @@ export class LocationPipeline {
     this.opts.onEstimate(estimate, {
       visibleBeaconCount: body.beacons.length,
       requestMs: diagnostics.requestMs,
+      beacons: body.beacons.map((b) => ({ beaconId: b.beaconId, rssi: b.rssi })),
     });
   }
 }

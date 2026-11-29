@@ -43,7 +43,7 @@ router = APIRouter(prefix="/api/v1", tags=["field-experiment"],
 
 RecordId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 Version = Annotated[str, Field(min_length=1, max_length=80)]
-Task = Literal["CAL", "FP", "ST", "DY", "NV", "UT"]
+Task = Literal["CAL", "FP", "ST", "NV", "UT"]
 Orientation = Literal["N", "E", "S", "W"]
 SITE = "school-building-01"
 FIELD_TIMEZONE = timezone(timedelta(hours=8))
@@ -56,12 +56,12 @@ DEFAULT_SUSPEND_RADIUS_M = 1.5
 #: 导出端分析配置版本（写入导出 manifest，与分析工具版本相互独立）。
 EXPORT_METRIC_VERSION = "1.0"
 ANALYSIS_JUMP_THRESHOLD_M = 3.0
-PLAN_POINT_COUNTS = {"CAL": 12, "ST": 18, "DY": 8, "NV": 8, "UT": 1}
-PLAN_TASK_LABELS = {"CAL": "T3 参数标定", "ST": "T6 静态对比", "DY": "T7 行走打点", "NV": "T8 导航对比",
+PLAN_POINT_COUNTS = {"CAL": 12, "ST": 18, "NV": 12, "UT": 1}
+PLAN_TASK_LABELS = {"CAL": "T3 参数标定", "ST": "T6 静态对比", "NV": "T8 导航对比",
                     "UT": "T9 反向掉头时效"}
 FILES = {
     "CAL": "calibration_segments.jsonl", "FP": "fingerprint_segments.jsonl",
-    "ST": "static_test_segments.jsonl", "DY": "dynamic_trajectories.jsonl",
+    "ST": "static_test_segments.jsonl",
     "NV": "nav_sessions.jsonl", "UT": "uturn_sessions.jsonl",
 }
 
@@ -334,14 +334,14 @@ def publish_plan(body: TaskPlan, request: Request, db: Session = Depends(get_db_
     if package is None:
         raise ApiError(422, "INVALID_FIELD_PLAN", "任务清单必须绑定已发布地图")
     survey_points = package.pkg.fieldSurveyPoints or []
-    ordered_ids = (
-        [point.checkpointId for point in survey_points
-         if point.checkpointId and point.uturnCheckpoint]
-        if body.task == "UT" else
-        [point.checkpointId for point in survey_points
-         if point.checkpointId and not point.uturnCheckpoint]
-        if body.task == "NV" and any(point.checkpointOnly for point in survey_points) else []
-    )
+    if body.task == "UT":
+        ordered_ids = [point.checkpointId for point in survey_points
+                       if point.checkpointId and point.uturnCheckpoint]
+    elif body.task == "NV" and any(point.checkpointOnly for point in survey_points):
+        ordered_ids = [point.checkpointId for point in survey_points
+                       if point.checkpointId and not point.uturnCheckpoint]
+    else:
+        ordered_ids = []
     expected = len(ordered_ids) if ordered_ids else PLAN_POINT_COUNTS.get(body.task)
     if expected is not None and count != expected:
         raise ApiError(400, "INVALID_REQUEST",
@@ -766,15 +766,15 @@ def _replay_run(db: Session, request: Request, body: ReplayRequest) -> dict:
     if not segments or all(row["status"] == "aborted" for row in segments):
         raise ApiError(404, "FIELD_RUN_NOT_FOUND", "找不到已上传的可重放路线")
     if (any(row["task"] == "ST" for row in segments)
-            and not any(row["task"] in ("DY", "NV") for row in segments)):
+            and not any(row["task"] == "NV" for row in segments)):
         return _replay_static(db, request, body, segments)
-    run = next((row for row in segments if row["task"] in ("DY", "NV")), None)
+    run = next((row for row in segments if row["task"] == "NV"), None)
     if run is None or run["status"] == "aborted":
         raise ApiError(404, "FIELD_RUN_NOT_FOUND", "找不到已上传的可重放路线")
     package = request.app.state.map_repository.get(SITE, run["mapVersion"])
     if not package:
         raise ApiError(404, "MAP_NOT_PUBLISHED", "试走的地图已不可用")
-    config_id = run["configId"] if run["task"] in ("NV", "UT") else body.configId
+    config_id = run["configId"]
     if not config_id:
         raise ApiError(422, "INVALID_FIELD_CONFIG", "重放 T7 试走需要选择冻结配置")
     config = frozen_config(db, config_id, run["mapVersion"])

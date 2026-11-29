@@ -14,7 +14,7 @@ export type DataSource = 'mock' | 'live';
 export const SERVICE_PORT = 8000;
 
 /** 后端默认 API 根地址（不带末尾斜杠）；联调版可在设置页覆盖 IP。 */
-export const API_BASE_URL = `http://192.168.1.28:${SERVICE_PORT}`;
+export const API_BASE_URL = `http://10.85.175.188:${SERVICE_PORT}`;
 
 /** HTTP 单播扫描：并发请求数（微信小程序网络并发需保守）。 */
 export const SCAN_CONCURRENCY = 16;

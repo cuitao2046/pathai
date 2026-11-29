@@ -168,7 +168,9 @@ def check_navigation(run, config):
         status = "early" if delta < 0 else "late" if delta > 0 else "same_time"
     arrival = {"reported": system is not None, "withinFrozenRadius": None,
                "systemAtEpoch": system["t"] if system else None,
-               "manualAtEpoch": manual["t"] if manual else None, "deltaMs": delta, "status": status}
+               "manualAtEpoch": manual["t"] if manual else None,
+               "pointId": manual.get("pointId") if manual else None,
+               "deltaMs": delta, "status": status}
     outcome = system or end
     if outcome:
         estimates = [e for e in estimates if e["t"] <= outcome["t"]]
@@ -375,6 +377,188 @@ def _availability(segments, jump_threshold):
     }
 
 
+FIT_TOLERANCE_M = 1.0
+DOOR_EXEMPT_RADIUS_M = 2.5
+HAZARD_PROXIMITY_M = 0.5
+SITE_NAME = "school-building-01"
+
+
+def load_geometry(path):
+    """读取地图包的可行走判定要素：墙、房间、柱、电梯井、门、拓扑边。"""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    floors = {}
+    for floor_id, floor in data.get("floors", {}).items():
+        geo, topo = floor.get("geometry", {}), floor.get("topology", {})
+        nodes = {node["id"]: node["coordinates"] for node in topo.get("nodes", [])}
+        edges = [(edge["id"], nodes[edge["from"]], nodes[edge["to"]])
+                 for edge in topo.get("edges", [])
+                 if edge.get("from") in nodes and edge.get("to") in nodes]
+
+        def rings(kind):
+            return [feature["geometry"]["coordinates"][0] for feature in geo.get(kind, [])
+                    if feature.get("geometry", {}).get("type") == "Polygon"]
+
+        floors[floor_id] = {
+            "walls": [(feature["geometry"]["coordinates"],
+                       float((feature.get("properties") or {}).get("thickness") or 0.2))
+                      for feature in geo.get("walls", [])
+                      if feature.get("geometry", {}).get("type") == "LineString"],
+            "rooms": rings("rooms"), "columns": rings("columns"), "elevators": rings("elevators"),
+            "doors": [feature["geometry"]["coordinates"] for feature in geo.get("doors", [])
+                      if feature.get("geometry", {}).get("type") == "Point"],
+            "edges": edges,
+        }
+    return floors
+
+
+def load_hazards(path):
+    """读取危险区规则，只保留对当前楼层生效的主动区段。"""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return [{"floorId": hazard.get("floorId"), "edgeIds": set(hazard.get("edgeIds") or []),
+             "appliesTo": hazard.get("appliesTo") or ["blind"]}
+            for hazard in data.get("hazards", []) if hazard.get("status", "active") == "active"]
+
+
+def _point_to_segment(px, py, start, end):
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length = dx * dx + dy * dy
+    if not length:
+        return hypot(px - start[0], py - start[1])
+    t = max(0.0, min(1.0, ((px - start[0]) * dx + (py - start[1]) * dy) / length))
+    return hypot(px - start[0] - t * dx, py - start[1] - t * dy)
+
+
+def _inside(ring, x, y):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def _project_route(polyline, x, y, floor_id):
+    best, offset = None, 0.0
+    for start, end in zip(polyline, polyline[1:]):
+        dx, dy = end["x"] - start["x"], end["y"] - start["y"]
+        length = hypot(dx, dy)
+        if length and start.get("floorId") == end.get("floorId") == floor_id:
+            rx, ry = x - start["x"], y - start["y"]
+            fraction = max(0.0, min(1.0, (rx * dx + ry * dy) / length**2))
+            distance = hypot(rx - fraction * dx, ry - fraction * dy)
+            if best is None or distance < best[0]:
+                best = (distance, offset + fraction * length)
+        offset += length
+    return best
+
+
+def _legal_flags(floor, hazards, x, y, blind):
+    """返回该点命中的不可通行要素；门洞 2.5 m 内豁免墙与房间判定。"""
+    near_door = any(hypot(x - door[0], y - door[1]) <= DOOR_EXEMPT_RADIUS_M for door in floor["doors"])
+    flags = {"inWall": False, "inRoom": False, "inColumn": False, "inElevator": False, "inHazard": False}
+    if not near_door:
+        flags["inWall"] = any(
+            _point_to_segment(x, y, points[index], points[index + 1]) < thickness / 2
+            for points, thickness in floor["walls"] for index in range(len(points) - 1))
+        flags["inRoom"] = any(_inside(ring, x, y) for ring in floor["rooms"])
+    flags["inColumn"] = any(_inside(ring, x, y) for ring in floor["columns"])
+    flags["inElevator"] = any(_inside(ring, x, y) for ring in floor["elevators"])
+    if blind:
+        # 危险区不参与门洞豁免：楼梯口等阻断区即使靠近门洞也应计入。
+        flags["inHazard"] = any(
+            rule["floorId"] == floor["floorId"] and "blind" in rule["appliesTo"] and any(
+                edge_id in rule["edgeIds"] and _point_to_segment(x, y, start, end) <= HAZARD_PROXIMITY_M
+                for edge_id, start, end in floor["edges"])
+            for rule in hazards)
+    return flags
+
+
+def fit_metrics(row, geometry, hazards, tolerance=FIT_TOLERANCE_M):
+    """原始估计的路线贴合度与不可通行要素命中率；不做任何坐标修正。"""
+    events = row.get("navigation", [])
+    polyline = next((event["route"]["polyline"] for event in reversed(events)
+                     if event["kind"] in ("session", "route") and event.get("route")), None)
+    arrived = next((event["t"] for event in events if event["kind"] == "end" and event.get("byArrival")), None)
+    mode = next((event.get("a11yMode") for event in events if event["kind"] == "session"), None) or "a11y"
+    stream = [event for event in events if event["kind"] == "estimate" and event.get("position")
+              and (arrived is None or event["t"] <= arrived)]
+    lateral, progress, off_route, floors = [], [], [], 0
+    illegal = {"inWall": 0, "inRoom": 0, "inColumn": 0, "inElevator": 0, "inHazard": 0}
+    for event in stream:
+        position = event["position"]
+        x, y = position["x"], position["y"]
+        floor_id = position.get("floorId")
+        floor = geometry.get(floor_id)
+        if floor is None:
+            floors += 1
+            continue
+        for key, hit in _legal_flags({**floor, "floorId": floor_id}, hazards, x, y, mode != "normal").items():
+            illegal[key] += 1 if hit else 0
+        if polyline:
+            projected = _project_route(polyline, x, y, floor_id)
+            if projected:
+                lateral.append(projected[0])
+                progress.append(projected[1])
+            else:
+                off_route.append(min(hypot(x - point["x"], y - point["y"]) for point in polyline))
+    total = sum(hypot(end["x"] - start["x"], end["y"] - start["y"]) for start, end in zip(polyline or [], (polyline or [])[1:]))
+    backtrack = sum(max(0.0, previous - current) for previous, current in zip(progress, progress[1:]))
+    count = len(stream)
+    return {
+        "estimates": count, "mode": mode, "toleranceM": tolerance,
+        "lateralM": summarize(lateral),
+        "withinToleranceRate": ratio(item <= tolerance for item in lateral) if lateral else None,
+        "progressCoverage": (max(progress) - min(progress)) / total if progress and total else None,
+        "backtrackM": round(backtrack, 3),
+        "offRouteEndM": summarize(off_route),
+        "floorMismatchRate": floors / count if count else None,
+        "illegal": {"rate": sum(1 for event in stream if _illegal_hit(event, geometry, hazards, mode))
+                    / count if count else None,
+                    **{key: value / count if count else None for key, value in illegal.items()}},
+        "lateralValues": lateral,
+        "withinCount": sum(1 for item in lateral if item <= tolerance),
+        "illegalCounts": {**illegal, "rate": sum(
+            1 for event in stream if _illegal_hit(event, geometry, hazards, mode))},
+    }
+
+
+def _illegal_hit(event, geometry, hazards, mode):
+    position = event["position"]
+    floor = geometry.get(position.get("floorId"))
+    if floor is None:
+        return True
+    return any(_legal_flags({**floor, "floorId": position.get("floorId")}, hazards,
+                            position["x"], position["y"], mode != "normal").values())
+
+
+def fit_summary(nav):
+    """按方法汇总贴合度与非法位置比例，T8 时段指标。"""
+    items = [item["fit"] for item in nav if item.get("fit")]
+    if not items:
+        return {"runs": [], "summary": None, "byMethod": {}}
+
+    def aggregate(rows):
+        values = [value for row in rows for value in row["lateralValues"]]
+        samples = sum(row["estimates"] for row in rows)
+        illegal = {key: (sum(row["illegalCounts"][key] for row in rows) / samples if samples else None)
+                   for key in rows[0]["illegalCounts"]}
+        return {
+            "estimates": samples,
+            "lateralM": summarize(values),
+            "toleranceM": rows[0]["toleranceM"],
+            "withinToleranceRate": sum(row["withinCount"] for row in rows) / samples if samples else None,
+            "progressCoverage": summarize(row["progressCoverage"] for row in rows),
+            "backtrackM": summarize(row["backtrackM"] for row in rows),
+            "illegal": {key: illegal[key] for key in ("rate", "inWall", "inRoom", "inColumn", "inElevator", "inHazard")},
+            "modes": sorted({row["mode"] for row in rows}),
+        }
+
+    methods = sorted({item["method"] for item in nav if item.get("fit")})
+    return {"summary": aggregate(items),
+            "byMethod": {method: aggregate([item["fit"] for item in nav
+                                            if item.get("fit") and item["method"] == method])
+                         for method in methods}}
+
+
 def navigation_metrics(segments, jump_threshold):
     """Availability metrics overall and per method (A/B/C), computed from recorded events."""
     methods = sorted({segment["method"] for segment in segments})
@@ -558,7 +742,8 @@ def _timing_details(nav):
                 })
         arrival = run["arrival"]
         output.append({
-            "runId": run["runId"], "method": run["method"], "pointId": "", "kind": "arrival",
+            "runId": run["runId"], "method": run["method"],
+            "pointId": arrival.get("pointId") or "", "kind": "arrival",
             "status": arrival["status"],
             "signalAtEpoch": _value(arrival.get("systemAtEpoch")),
             "referenceAtEpoch": _value(arrival.get("manualAtEpoch")),
@@ -569,12 +754,29 @@ def _timing_details(nav):
     return output
 
 
-def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_details=False):
+def _load_site_geometry(bundle, namelist, geometry_path, hazard_path):
+    """定位并加载地图与危险区：显式路径优先，否则按归档里的地图版本自动查找。"""
+    version = None
+    if "nav_sessions.jsonl" in namelist:
+        first = bundle.open("nav_sessions.jsonl").readline()
+        if first:
+            version = json.loads(first).get("mapVersion")
+    root = Path(__file__).resolve().parents[1] / "backend"
+    geometry_file = Path(geometry_path) if geometry_path else root / "maps_data" / SITE_NAME / f"{version}.json"
+    hazard_file = Path(hazard_path) if hazard_path else root / "hazards_data" / f"{SITE_NAME}.json"
+    geometry = load_geometry(geometry_file) if geometry_file.is_file() else None
+    hazards = load_hazards(hazard_file) if hazard_file.is_file() else []
+    return geometry, hazards
+
+
+def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_details=False,
+            geometry_path=None, hazard_path=None, tolerance=FIT_TOLERANCE_M):
     with ZipFile(path) as bundle:
         namelist = set(bundle.namelist())
         required = {*FILES.values(), "ground_truth.csv", "observer_records.csv", "manifest.json"}
-        # 兼容 T9 之前导出的旧归档（没有 uturn_sessions.jsonl）。
-        if required - namelist - {"uturn_sessions.jsonl"} or namelist - required:
+        # 兼容旧归档：T9 之前没有 uturn_sessions.jsonl；T7 下线前可能带 dynamic_trajectories.jsonl。
+        optional = {"uturn_sessions.jsonl", "dynamic_trajectories.jsonl"}
+        if required - namelist - optional or namelist - required - optional:
             raise ValueError("实验 ZIP 的产物不齐")
         info = json.loads(bundle.read("manifest.json"))
         configs = {c["configId"]: c for c in info["frozenConfigurations"]}
@@ -593,6 +795,7 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
         nav_segments = []
         uturn_runs = []
         c = Counter()
+        geometry, hazards = _load_site_geometry(bundle, namelist, geometry_path, hazard_path)
         for task, file in FILES.items():
             count = 0
             if file not in namelist:
@@ -607,7 +810,10 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
                     if details is not None:
                         details["segments"].append(_segment_detail(row, plan_points))
                     if task == "NV" and row["status"] == "complete":
-                        nav.append(check_navigation(row, configs[row["configId"]]))
+                        run = check_navigation(row, configs[row["configId"]])
+                        if geometry is not None:
+                            run["fit"] = fit_metrics(row, geometry, hazards, tolerance)
+                        nav.append(run)
                         nav_segments.append(row)
                         if details is not None:
                             details["nav_estimates"].extend(_estimate_details(row, jump_threshold))
@@ -625,15 +831,22 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
         details["timing_events"] = _timing_details(nav)
         details["uturn_timing"] = uturn_runs
     attempts = c["fingerprint"] + c["trilateration"]
+    fit = fit_summary(nav)
+    for run in nav:
+        for key in ("lateralValues", "withinCount", "illegalCounts"):
+            run.get("fit", {}).pop(key, None)
     report = {"counts": info["counts"], "truthRows": truth_rows, "observerTurnRatings": dict(observed),
               "C": {"fingerprintHits": c["fingerprint"], "fallbacksToB": c["trilateration"],
                     "fallbackRate": c["trilateration"] / attempts if attempts else None},
               "navigation": nav,
               "accuracy": replay_metrics(replay),
               "usability": navigation_metrics(nav_segments, jump_threshold),
+              "fit": fit,
               "timeliness": timing_metrics(nav),
               "uturn": uturn_metrics(uturn_runs),
               "analysisConfig": {"analysisMetricVersion": ANALYSIS_METRIC_VERSION, "jumpThresholdM": jump_threshold,
+                                 "fitToleranceM": tolerance, "doorExemptRadiusM": DOOR_EXEMPT_RADIUS_M,
+                                 "hazardProximityM": HAZARD_PROXIMITY_M,
                                  "uturnSameTimeMs": UTURN_SAME_TIME_MS,
                                  "uturnP90TargetMs": UTURN_P90_TARGET_MS,
                                  "export": info.get("analysisConfig")}}
@@ -649,7 +862,7 @@ def metric_rows(report):
 
     def flatten(dimension, method, data):
         for metric, value in data.items():
-            if metric == "byMethod":
+            if metric == "byMethod" or isinstance(value, list):
                 continue
             if isinstance(value, dict):
                 for key, item in value.items():
@@ -668,7 +881,15 @@ def metric_rows(report):
                     add("accuracy", task, method, view, metric, value)
     for metric in ("fingerprintHits", "fallbacksToB", "fallbackRate"):
         add("accuracy", "*", "C", "replay", metric, report.get("accuracy", {}).get("C", {}).get(metric))
-    for dimension in ("usability", "timeliness"):
+    for dimension in ("usability", "timeliness", "fit"):
+        if dimension == "fit":
+            section = report.get("fit", {})
+            if not section.get("summary"):
+                continue
+            flatten(dimension, "*", section["summary"])
+            for method, data in section.get("byMethod", {}).items():
+                flatten(dimension, method, data)
+            continue
         section = report.get(dimension, {})
         flatten(dimension, "*", section)
         for method, data in section.get("byMethod", {}).items():
@@ -746,6 +967,7 @@ def write_manifest(path, *, archive, replay, jump_threshold, report, details=Non
                  "python": platform.python_version()},
         "inputs": {"archive": _file_info(archive), "replay": _file_info(replay)},
         "parameters": {"jumpThresholdM": jump_threshold,
+                       "fitToleranceM": report.get("analysisConfig", {}).get("fitToleranceM"),
                        "export": report.get("analysisConfig", {}).get("export")},
         "counts": report.get("counts"),
         "outputs": outputs,
@@ -764,9 +986,14 @@ def main():
     parser.add_argument("--json", dest="json_path", help="把完整指标另存为 JSON")
     parser.add_argument("--details-dir", help="逐条中间数据 CSV 的输出目录")
     parser.add_argument("--manifest", help="运行清单（输入/输出哈希、参数、版本）的输出路径")
+    parser.add_argument("--geometry", help="地图包 JSON；缺省按归档地图版本在 backend/maps_data 下查找")
+    parser.add_argument("--hazards", help="危险区 JSON；缺省使用 backend/hazards_data 下同名文件")
+    parser.add_argument("--tolerance", type=float, default=FIT_TOLERANCE_M,
+                        help="贴合度的路线容差（米），默认 1.0")
     args = parser.parse_args()
     result = analyze(args.archive, replay=args.replay, jump_threshold=args.jump_threshold,
-                     with_details=bool(args.details_dir))
+                     with_details=bool(args.details_dir), geometry_path=args.geometry,
+                     hazard_path=args.hazards, tolerance=args.tolerance)
     if args.details_dir:
         report, details = result
         write_details(details, args.details_dir)

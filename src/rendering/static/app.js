@@ -440,6 +440,8 @@ wrapper.addEventListener('click', function(e) {
     if (d.kind === 'beacon') showBeaconContrib(t);
     // 三点覆盖点 → 高亮覆盖它的信标（黄色描边，见 showCoverageBeacons）
     if (d.kind === 'coverage') { showCoverageBeacons(t, d); showCoverageTriangle(t, d); }
+    // 指纹网格点 → 高亮其覆盖信标（v11 预测口径清单，data-info.covBeacons）
+    if (d.kind === 'fingerprint' && d.covBeacons && d.covBeacons.length) showCoverageBeacons(t, d);
     // 拓扑节点 → 联动拓扑图层展示，并高亮相连边 + 直接可达节点
     if (d.kind === 'node' && d.id) {
       ensureLayer('topo_node', true);
@@ -497,6 +499,12 @@ function setAll(v) {
 function toggleSimBeacons(on) {
   document.body.classList.toggle('show-sim-beacons', !!on);
 }
+// ---- 指纹网格「仅显示 2m 底网」开关：body 类控制 .fp-sub1m（1m 细分点）显隐 ----
+function toggleFpBase(on) {
+  document.body.classList.toggle('fp-base-only', !!on);
+}
+// 初始状态与模板勾选框一致：只显示 2m 底网
+document.addEventListener('DOMContentLoaded', function(){ document.body.classList.add('fp-base-only'); });
 
 // ---- 导出所选图层为独立 SVG 图片 ----
 // 导出的是「当前在图层面板勾选的图层」：先取消不需要的图层再点导出即可。
