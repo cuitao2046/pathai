@@ -71,6 +71,9 @@ result/calibration/*
 # 探索性/实验性代码目录（非规范源码，本地保留不入库）
 src/adjcent/
 
+# 外部算法调研报告（HTML 生成物，含打包的 mermaid/字体，本地保留不入库）
+/blelocpp-survey/
+
 # 本地草稿与调试产物（不入版本库）
 .trae/
 backend/out_*.txt
