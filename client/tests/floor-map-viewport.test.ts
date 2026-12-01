@@ -198,6 +198,31 @@ describe('FloorMapViewport', () => {
     expect(vp.scale).toBeLessThanOrEqual(vp.maxScale + 1e-9);
   });
 
+  test('restore 还原缩放与平移（重建地图后视图不变）', () => {
+    const vp = makeViewport();
+    vp.zoomAt(120, 300, 4);
+    vp.panBy(-30, 24);
+    const snapshot = { scale: vp.scale, x: vp.offsetX, y: vp.offsetY };
+    // 新视口默认是全图适配，恢复后应与快照一致
+    const fresh = makeViewport();
+    expect(fresh.scale).not.toBeCloseTo(snapshot.scale, 3);
+    fresh.restore(snapshot.scale, snapshot.x, snapshot.y);
+    expect(fresh.scale).toBeCloseTo(snapshot.scale, 6);
+    expect(fresh.offsetX).toBeCloseTo(snapshot.x, 6);
+    expect(fresh.offsetY).toBeCloseTo(snapshot.y, 6);
+  });
+
+  test('restore 对越界快照按 bounds 夹紧', () => {
+    const vp = makeViewport();
+    vp.restore(vp.minScale / 10, 1e7, -1e7);
+    expect(vp.scale).toBeCloseTo(vp.minScale, 9);
+    const l = vp.toScreen(BOUNDS1.minX, BOUNDS1.maxY);
+    const r = vp.toScreen(BOUNDS1.maxX, BOUNDS1.minY);
+    const EPS = 1e-6;
+    expect(r.sx).toBeGreaterThanOrEqual(-EPS);
+    expect(l.sy).toBeLessThanOrEqual(VIEW_H + EPS);
+  });
+
   test('resize 重新适配且居中', () => {
     const vp = makeViewport();
     vp.zoomAt(50, 50, 6);

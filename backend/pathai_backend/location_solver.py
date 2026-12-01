@@ -13,10 +13,13 @@
   z 是待估未知量而非固定常数，由斜距数据在物理先验附近自行确定；
 - 正规方程 3×3 手工高斯消元求解，不引入 numpy；
 - 残差→quality/confidence 映射与阈值均为工程初始值，须经现场标定后冻结（docs/24 §12）。
+- 逐信标无线电参数（bias/σ）由调用方以 primitives 注入（ON/OFF 由开关控制），
+  本模块不反向依赖优化链路；未注入时解算行为与原链路逐位一致。
 """
 from __future__ import annotations
 
 import math
+import statistics
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -92,7 +95,21 @@ class BeaconInput:
 
 
 _Point3 = tuple[float, float, float]
-_Candidate = tuple[BeaconInput, _Point3, float]
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """参与解算的一条观测。
+
+    `rssi` 为扣除逐信标 bias 后的有效值；`reliability` 为逐信标 σ 换算的
+    相对可靠度乘子（无标定时恒为 1，权重与原链路逐位一致）。
+    """
+
+    obs: BeaconInput
+    anchor: _Point3
+    distance: float
+    rssi: float
+    reliability: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -173,7 +190,9 @@ def _solve3(matrix: list[list[float]], rhs: list[float]) -> list[float] | None:
 
 
 def _solve_least_squares(
-    anchors: list[tuple[float, float, float]], ranges: list[float]
+    anchors: list[tuple[float, float, float]],
+    ranges: list[float],
+    reliabilities: list[float] | None = None,
 ) -> tuple[float, float, float] | None:
     """三维联合高斯-牛顿解算 (x, y, z)（spec 0.3.3）。
 
@@ -182,6 +201,9 @@ def _solve_least_squares(
     ‖p − b_i‖ = d_i，另加一行 z 先验观测 z = PHONE_HEIGHT_M（权重 1/Z_PRIOR_SIGMA_M²）
     以消除同层共面信标带来的 z 不可辨识性——z 仍由数据参与估计，只是被软约束在
     手持高度附近，而非固定常数。
+
+    `reliabilities` 为逐观测相对可靠度乘子（逐信标 σ 标定），缺省时权重与原链路
+    完全一致；给出时在原 1/d² 权重上直接相乘，不改变权重尺度与 z 先验的相对强度。
 
     正规方程 (JᵀWJ)·Δ = −JᵀW·r 为 3×3，手工消元求解。返回 (x, y, z) 米。
     """
@@ -198,7 +220,13 @@ def _solve_least_squares(
     # 按相对测距误差加权：σ_d ∝ d ⇒ w ∝ 1/d²（12 m 观测权重约为 2 m 的 1/36）。
     # 以最近观测为基准归一化，避免绝对权重量级影响正规方程/退化判据的数值稳定性。
     d_ref = max(min(ranges), _MIN_WEIGHT_DISTANCE_M)
-    weights = [(d_ref / max(d, _MIN_WEIGHT_DISTANCE_M)) ** 2 for d in ranges]
+    if reliabilities is None:
+        weights = [(d_ref / max(d, _MIN_WEIGHT_DISTANCE_M)) ** 2 for d in ranges]
+    else:
+        weights = [
+            ((d_ref / max(d, _MIN_WEIGHT_DISTANCE_M)) ** 2) * r
+            for d, r in zip(ranges, reliabilities)
+        ]
     w_prior = w_prior_base * d_ref * d_ref
 
     for _ in range(_GN_MAX_ITERATIONS):
@@ -339,9 +367,14 @@ def _fit_rssi(
     params: LocationParams,
 ) -> _Point3 | None:
     """以截断 Huber 损失拟合全量观测，并用回溯步长保持损失下降。"""
-    anchors = [anchor for _, anchor, _ in candidates]
-    ranges = [distance for _, _, distance in candidates]
-    weights = [1.0 / (1.0 + (distance / MAX_RANGE_M) ** 2) for distance in ranges]
+    anchors = [item.anchor for item in candidates]
+    ranges = [item.distance for item in candidates]
+    reliabilities = [item.reliability for item in candidates]
+    # 逐信标 σ 的相对可靠度直接乘在原有距离权重上（无标定时乘子恒为 1）。
+    weights = [
+        1.0 / (1.0 + (distance / MAX_RANGE_M) ** 2) * item.reliability
+        for distance, item in zip(ranges, candidates)
+    ]
     slope = 10.0 * params.path_loss_n / math.log(10.0)
     height_weight = 1.0 / Z_PRIOR_SIGMA_M**2
 
@@ -350,12 +383,12 @@ def _fit_rssi(
         grad = [0.0] * 3
         height_error = p[2] - PHONE_HEIGHT_M
         loss = 0.5 * height_weight * height_error**2
-        for (obs, anchor, _), weight in zip(candidates, weights):
-            delta = tuple(value - a for value, a in zip(p, anchor))
+        for item, weight in zip(candidates, weights):
+            delta = tuple(value - a for value, a in zip(p, item.anchor))
             squared_range = sum(d * d for d in delta)
             # 平滑限制极短距离的模型梯度，避免靠近信标时数值发散。
             squared_range += _RSSI_RANGE_FLOOR_M**2
-            residual = params.rssi_at_1m - 0.5 * slope * math.log(squared_range) - obs.rssi
+            residual = params.rssi_at_1m - 0.5 * slope * math.log(squared_range) - item.rssi
             abs_residual = abs(residual)
             clipped = min(abs_residual, _RSSI_HUBER_DELTA_DB)
             bounded = min(abs_residual, _RSSI_INLIER_LIMIT_DB)
@@ -376,15 +409,19 @@ def _fit_rssi(
         sum(a[1] for a in anchors) / len(anchors),
         PHONE_HEIGHT_M,
     )]
-    full = _solve_least_squares(anchors, ranges)
+    full = _solve_least_squares(anchors, ranges, reliabilities)
     if full is not None:
         seeds.append(full)
     # 异常强的单枚信标可能把全量测距初值拉偏。只在有冗余观测时尝试少量备选初值，
     # 每个初值仍按全量 RSSI 评分，最终拟合也使用同一组候选。
     if len(candidates) > MIN_BEACONS_FOR_TRILATERATION:
-        strongest = sorted(range(len(candidates)), key=lambda i: (ranges[i], candidates[i][0].beacon_id))
+        strongest = sorted(range(len(candidates)), key=lambda i: (ranges[i], candidates[i].obs.beacon_id))
         for i in strongest[:_RSSI_MAX_SEED_EXCLUSIONS]:
-            seed = _solve_least_squares(anchors[:i] + anchors[i + 1:], ranges[:i] + ranges[i + 1:])
+            seed = _solve_least_squares(
+                anchors[:i] + anchors[i + 1:],
+                ranges[:i] + ranges[i + 1:],
+                reliabilities[:i] + reliabilities[i + 1:],
+            )
             if seed is not None:
                 seeds.append(seed)
     for seed in sorted(set(seeds), key=lambda seed: (evaluate(seed)[0], seed)):
@@ -430,10 +467,11 @@ def _estimate_robust_rssi(
 
     inliers: list[tuple[float, float]] = []
     squared_errors: list[float] = []
-    for obs, anchor, _ in candidates:
+    for item in candidates:
+        obs, anchor = item.obs, item.anchor
         distance = math.hypot(math.dist(point, anchor), _RSSI_RANGE_FLOOR_M)
         predicted = params.rssi_at_1m - 10.0 * params.path_loss_n * math.log10(distance)
-        residual = predicted - obs.rssi
+        residual = predicted - item.rssi
         if abs(residual) <= _RSSI_INLIER_LIMIT_DB:
             inliers.append((anchor[0], anchor[1]))
             squared_errors.append(residual**2)
@@ -481,6 +519,23 @@ def _estimate_robust_rssi(
     )
 
 
+def _reliability_by_beacon(sigmas: dict[str, float]) -> dict[str, float]:
+    """逐信标 σ → 相对可靠度乘子：以本批 σ 中位数为基准 (σ_med/σ_i)²，裁剪到 [0.25, 4]。
+
+    σ 只反映观测抖动，绝对值口径随现场而定，故用同批中位数归一化；
+    裁剪防止极小 σ 让单枚信标权重发散。空输入返回空字典（调用方保持原权重）。
+    """
+    valid = [value for value in sigmas.values() if value > 0]
+    if not valid:
+        return {}
+    median = statistics.median(valid)
+    return {
+        key: min(4.0, max(0.25, (median / value) ** 2))
+        for key, value in sigmas.items()
+        if value > 0
+    }
+
+
 def estimate_location(
     pkg: MapPackage,
     observations: list[BeaconInput],
@@ -488,11 +543,22 @@ def estimate_location(
     params: LocationParams = DEFAULT_LOCATION_PARAMS,
     *,
     robust_rssi: bool = False,
+    beacon_bias_db: dict[str, float] | None = None,
+    beacon_sigma_db: dict[str, float] | None = None,
 ) -> LocationEstimate:
+    """三点解算入口。
+
+    `beacon_bias_db` / `beacon_sigma_db` 为逐信标无线电标定 primitives
+    （beaconId → dB），由调用方按开关注入，避免本模块反向依赖优化链路：
+    - bias 先从观测 RSSI 中扣除，再按对数模型换算距离；
+    - σ 换算为相对可靠度乘子，乘到原有距离权重上。
+    两者缺省（或为空）时，解算行为与原链路逐位一致。
+    """
     catalog = {b.beaconId: b for b in pkg.beacons}
     deduped = _dedupe_strongest(observations)
     known = [(obs, catalog[obs.beacon_id]) for obs in deduped if obs.beacon_id in catalog]
     target_floor = _select_floor(pkg, floor_hint, known)
+    reliability = _reliability_by_beacon(beacon_sigma_db or {})
 
     ignored: list[str] = sorted(
         obs.beacon_id for obs in deduped if obs.beacon_id not in catalog
@@ -506,6 +572,7 @@ def estimate_location(
     }
     anchors: list[tuple[float, float, float]] = []
     ranges: list[float] = []
+    reliabilities: list[float] = []
     candidates: list[_Candidate] = []
     for obs, beacon in known:
         if beacon.floorId != target_floor:
@@ -518,9 +585,17 @@ def estimate_location(
             # （spec 0.3.1 统一安装高度数据规则，fail-safe）。
             ignored.append(obs.beacon_id)
             continue
-        # txPower 是设备广播档位，不参与测距；参考值统一取配置的 RSSI@1m（docs/28 §1）
+        # txPower 是设备广播档位，不参与测距；参考值统一取配置的 RSSI@1m（docs/28 §1）。
+        # 逐信标 bias 先扣除：实测均值与模型预测之差，扣掉后同一模型对全部信标自洽。
+        effective_rssi = obs.rssi - (beacon_bias_db or {}).get(obs.beacon_id, 0.0)
         candidates.append(
-            (obs, (beacon.x, beacon.y, beacon.installHeightM), rssi_to_distance(obs.rssi, params))
+            _Candidate(
+                obs=obs,
+                anchor=(beacon.x, beacon.y, beacon.installHeightM),
+                distance=rssi_to_distance(effective_rssi, params),
+                rssi=effective_rssi,
+                reliability=reliability.get(obs.beacon_id, 1.0),
+            )
         )
 
     if robust_rssi and target_floor is not None and len(candidates) >= MIN_BEACONS_FOR_TRILATERATION:
@@ -534,16 +609,17 @@ def estimate_location(
 
     # 观测门控：优先只用 12 m 内的近场观测（远场误差 ≥35% 且易穿墙）；
     # 近场不足 3 枚时退回全量，由 1/d² 加权抑制远场影响（稀疏区仍可给解）。
-    near = [c for c in candidates if c[2] <= MAX_RANGE_M]
+    near = [c for c in candidates if c.distance <= MAX_RANGE_M]
     chosen = near if len(near) >= MIN_BEACONS_FOR_TRILATERATION else candidates
-    chosen_ids = {c[0].beacon_id for c in chosen}
-    for obs, anchor, distance in candidates:
-        if obs.beacon_id not in chosen_ids:
+    chosen_ids = {c.obs.beacon_id for c in chosen}
+    for item in candidates:
+        if item.obs.beacon_id not in chosen_ids:
             excluded_counts["out_of_range"] += 1
-            ignored.append(obs.beacon_id)
+            ignored.append(item.obs.beacon_id)
             continue
-        anchors.append(anchor)
-        ranges.append(distance)
+        anchors.append(item.anchor)
+        ranges.append(item.distance)
+        reliabilities.append(item.reliability)
     ignored.sort()
 
     if (
@@ -565,7 +641,7 @@ def estimate_location(
     # 几何最优三枚：先用全部同层信标求初值，再以初值为目标点选出几何最优三枚，
     # 最终位置由这三枚解算（与覆盖评估/交互图同一评分：max(GDOP/3, 边外/1.5)）。
     # 全量初值失败时以信标质心为选择目标；三枚解算失败则回退全量结果。
-    full = _solve_least_squares(anchors, ranges)
+    full = _solve_least_squares(anchors, ranges, reliabilities)
     target_xy = (
         (full[0], full[1])
         if full is not None
@@ -578,7 +654,8 @@ def estimate_location(
     trio = _pick_optimal_trio(target_xy, anchors)
     if trio is not None:
         point = _solve_least_squares(
-            [anchors[i] for i in trio], [ranges[i] for i in trio]
+            [anchors[i] for i in trio], [ranges[i] for i in trio],
+            [reliabilities[i] for i in trio],
         )
     if point is None:
         point = full

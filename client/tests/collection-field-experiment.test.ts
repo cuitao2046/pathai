@@ -121,8 +121,8 @@ test('a T8 save retry retains the completed payload when draft cleanup failed', 
     owner: 'operator',
     plan: { planId: 'plan-1', batch: '20261120-010', mapVersion: 'map-1', day: '2026-11-20', task: 'NV', points: [] },
     config: { mapVersion: 'map-1', configId: 'config-1', frozenAt: 1000,
-      A: { paramsVersion: 'a' }, B: { paramsVersion: 'b' }, C: { libraryVersion: 'lib-1', fallback: 'B' } },
-    selection: { planId: 'plan-1', configId: 'config-1', runId: 'test-run', method: 'A' },
+      B: { paramsVersion: 'b' }, C: { libraryVersion: 'lib-1', fallback: 'B' } },
+    selection: { planId: 'plan-1', configId: 'config-1', runId: 'test-run', method: 'B' },
   };
   const report = jest.fn();
   const recorder = new FieldNavigationRecorder(run, report);
@@ -201,9 +201,9 @@ test('fingerprint windows stop as soon as criteria are met from 12 seconds, else
 });
 
 test('nine official navigation runs are balanced and rotate by day', () => {
-  const sequence = (day: number) => Array.from({ length: 9 }, (_, i) => rotatedFieldMethod(day, i)).join('');
-  expect(sequence(0)).toBe('ABCBCACAB');
-  expect(sequence(1)).toBe('BCACABABC');
-  expect(sequence(2)).toBe('CABABCBCA');
+  const sequence = (day: number) => Array.from({ length: 9 }, (_, i) => rotatedFieldMethod(day, i));
+  expect(sequence(0)).toEqual(['B', 'C', 'advanced', 'C', 'advanced', 'B', 'advanced', 'B', 'C']);
+  expect(sequence(1)).toEqual(['C', 'advanced', 'B', 'advanced', 'B', 'C', 'B', 'C', 'advanced']);
+  expect(sequence(2)).toEqual(['advanced', 'B', 'C', 'B', 'C', 'advanced', 'C', 'advanced', 'B']);
   expect(rotatedFieldMethod(0, 9)).toBeUndefined();
 });

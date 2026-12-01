@@ -452,6 +452,30 @@ class FingerprintLibraryPoint(Base):
 Index("ix_fingerprint_library_points_version", FingerprintLibraryPoint.version)
 
 
+class FingerprintLibrarySector(Base):
+    """版本内按 (点位, 朝向) 聚合的扇区向量：四向指纹的方向匹配模型。
+
+    与池化点（FingerprintLibraryPoint）同版本共存：池化向量供默认匹配，
+    扇区向量仅在方向模式下按 heading 选择；老版本无扇区行时查询回退池化。
+    """
+
+    __tablename__ = "fingerprint_library_sectors"
+
+    version: Mapped[str] = mapped_column(String(40), primary_key=True)
+    fp_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    #: 采集者面向的地图方向：N/E/S/W。
+    orientation: Mapped[str] = mapped_column(String(1), primary_key=True)
+    floor_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    x: Mapped[float] = mapped_column(nullable=False)
+    y: Mapped[float] = mapped_column(nullable=False)
+    record_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    beacon_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+Index("ix_fingerprint_library_sectors_version", FingerprintLibrarySector.version)
+
+
 class FingerprintLibraryPointer(Base):
     """每个场地当前生效的指纹库版本。"""
 

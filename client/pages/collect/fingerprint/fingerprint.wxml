@@ -31,7 +31,7 @@
       <view class="legend-item"><view class="dot route"></view><text>路线点（优先）</text></view>
       <view class="legend-item" wx:if="{{simPreview}}"><view class="dot sim"></view><text>仅补装仿真可采（未安装）</text></view>
       <view class="legend-item"><view class="dot blind"></view><text>预估不可采集（RF）</text></view>
-      <view class="legend-item"><view class="dot review"></view><text>门洞墙面参照（现场确认）</text></view>
+      <view class="legend-item"><view class="dot review"></view><text>参照待确认（门洞/无参照 N/A）</text></view>
       <view class="legend-item"><view class="dot done"></view><text>已采集</text></view>
     </view>
     <view class="filter-group" aria-label="点位筛选">

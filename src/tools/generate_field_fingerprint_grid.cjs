@@ -220,14 +220,20 @@ function nearestDoorProbe(x,y,probes,axis){
   .map(probe=>doorWallReference(x,y,probe)).filter(Boolean)
   .sort((a,b)=>a.distanceM-b.distanceM)[0];
 }
-// 用户指定的额外面：主走廊东段（F1-CR-0044, x≥-57）与整条东侧走廊 F1-CR-0048。
+// 用户指定的额外面：主走廊东段（F1-CR-0044, x≥-57）与东侧走廊 F1-CR-0048（仅楼梯东侧 x<-50 段）。
 const extraCorridorRooms=floor.geometry.rooms.filter(r=>['F1-CR-0044','F1-CR-0048'].includes(r.id));
 function extraCorridor(x,y){
+ // 2026-11-29 明确：东侧走廊（x≥-50）不做指纹网格。
+ if(x>=-50)return false;
  return extraCorridorRooms.some(room=>{
   if(room.id==='F1-CR-0044'&&x<-57)return false;
   return inside(x,y,room.geometry.coordinates[0])&&
    !room.geometry.coordinates.slice(1).some(hole=>inside(x,y,hole));
  });
+}
+// 用户圈定的楼梯周边走廊：x[-62,-50]、y[-22,-10] 内 1m 格全部纳入，不留空白。
+function stairBlockCorridor(x,y){
+ return x>=-62&&x<=-50&&y>=-22&&y<=-10;
 }
 const points=[];
 const junctionLobby=floor.geometry.rooms.find(r=>r.id==='F1-LB-0045');
@@ -235,28 +241,30 @@ for(const p of grid.floors['1'].points){
  const {x,y}=p;
  const isBase2m=p.col%2===0&&p.row%2===0;
  const region=gridRegion(p.col,p.row);
- if(!p.collectablePlan10m||!publicCollectionArea(x,y))continue;
+ // RF 覆盖不再作为剔除条件：覆盖不足的点也进网格并在客户端灰显，由现场决定采不采。
+ if(!publicCollectionArea(x,y))continue;
  // 现场实验路线已调整为 TI-0072→TD-0014（约 26 m），T4 只保留路线两侧 2.5m 走廊内的点。
- if(distanceToRoute(x,y)>2.5&&!extraCorridor(x,y))continue;
+ if(distanceToRoute(x,y)>2.5&&!extraCorridor(x,y)&&!stairBlockCorridor(x,y))continue;
  if(testPoints.some(r=>Math.hypot(x-Number(r[7]),y-Number(r[8]))<.20))continue;
  const wallProbes=probeWalls(x,y);
  const a=nearestUsableProbe(wallProbes,'X')??nearestDoorProbe(x,y,wallProbes,'X');
  const b=nearestUsableProbe(wallProbes,'Y')??nearestDoorProbe(x,y,wallProbes,'Y');
- // 双轴墙面参照是坐标复核的硬条件（与 RF 采集口径无关）：缺任一轴则无法反算真值，剔除。
- if(!a||!b)continue;
- const referenceReview=a.status==='door_wall'||b.status==='door_wall';
+ // 双轴参照不再剔除：缺轴的点保留，参照显示 N/A，定位方案由现场确定。
+ const missingAxes=[a?null:'X',b?null:'Y'].filter(Boolean);
+ const doorRef=(a&&a.status==='door_wall')||(b&&b.status==='door_wall');
+ const referenceReview=missingAxes.length>0||!!doorRef;
  const issues=[];
  if(clearance(x,y)<.5)issues.push('离墙净距不足 0.50 m');
  if(junctionLobby&&inside(x,y,junctionLobby.geometry.coordinates[0]))issues.push('公共门厅采集边界待确认');
- if(referenceReview)issues.push('门洞墙面参照，现场确认是否采集');
+ if(missingAxes.length)issues.push(`缺 ${missingAxes.join('/')} 轴墙面参照（N/A），现场确定定位方案`);
+ else if(doorRef)issues.push('门洞墙面参照，现场确认是否采集');
  // 采集口径（2026-11-27 明确）：公共区域（走廊/门厅/大厅）均可采集；
- // 净距/门厅边界等放置类问题仅作现场提示（placementIssue），collectable 只由 RF 覆盖口径决定；
- // 双墙参照已在上面作为坐标复核硬条件处理。
- const collectable=true;
+ // collectable 只表达 RF 预估覆盖（决定默认高亮/灰显），不阻断现场采集与点选。
+ const collectable=p.collectablePlan10m;
  points.push({
   fpId:p.fpId,floorId:'1',x,y,regionType:region??'normal',shortId:p.shortId,
   col:p.col,row:p.row,isBase2m,collectable,collectable15m:p.collectableGeo15m,
-  collectableWithSim:true,simAddedBy:[],routeTags:distanceToRoute(x,y)<=2?['R1']:[],
+  collectableWithSim:p.collectableWithSim===true,simAddedBy:[],routeTags:distanceToRoute(x,y)<=2?['R1']:[],
   visible10m:p.visible10m,visible15m:p.visible15m,nearestBeaconM:p.nearestBeaconM,strongestRssi:p.strongestRssi,
   references:[a,b].filter(Boolean).map(({id,direction,distanceM,hitX,hitY})=>({id,direction,distanceM,hitX,hitY})),
   wallProbes,
@@ -264,8 +272,9 @@ for(const p of grid.floors['1'].points){
   ...(issues.length?{placementIssue:issues.join(' · ')}:{}),
  });
 }
-console.log('public coverage / ready / route priority:',points.length,
- points.filter(p=>p.collectable).length,points.filter(p=>p.routeTags.length).length);
+console.log('grid / rf-collectable / route priority:',points.length,
+ points.filter(p=>p.collectable).length,points.filter(p=>p.routeTags.length).length,
+ 'missing-reference:',points.filter(p=>p.references.length<2).length);
 if(!points.length||points.length>256||new Set(points.map(p=>p.fpId)).size!==points.length)throw Error('Invalid field grid size or duplicate point IDs');
 if(new Set(points.map(p=>p.x+','+p.y)).size!==points.length ||
    points.some(p=>p.x!==origin.x+p.col||p.y!==origin.y+p.row||
@@ -279,7 +288,7 @@ const output=[
  '',
  'type WallReference = { id: string; direction: string; distanceM: number; hitX: number; hitY: number };',
  'type WallProbe = Partial<WallReference> & { direction: string; status: string; doorId?: string };',
- "export const FIELD_GRID_VERSION = 't4-f1-20261129.3';",
+ "export const FIELD_GRID_VERSION = 't4-f1-20261129.5';",
  'export const FIELD_FINGERPRINT_GRID: Array<FpGridPoint & { references: WallReference[]; wallProbes: WallProbe[]; placementIssue?: string; referenceReview?: boolean }> = [',
  ...points.map(p=>'  '+JSON.stringify(p)+','),
  '];','',

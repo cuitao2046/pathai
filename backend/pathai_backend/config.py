@@ -73,6 +73,25 @@ class Settings:
     location_residual_degraded_m: float = 4.0
     #: 参数版本号（写入 API-05 响应与导航会话，便于跨版本追溯）
     location_params_version: str = "unset"
+    # 定位算法优化开关（docs/37）：全部默认关闭，关闭时走既有 location_solver 链路。
+    #: 总开关；为 False 时 advanced_localization 完全不参与请求。
+    location_advanced_enabled: bool = False
+    #: P0-1 指纹 top-k 加权坐标与三点逆方差融合。
+    location_p01_knn_enabled: bool = False
+    #: P0-2 α-β/CV-EKF 时序滤波与马氏门控。
+    location_p02_temporal_enabled: bool = False
+    #: P0-3 逐信标 bias/σ 标定应用。
+    location_p03_calib_enabled: bool = False
+    #: P1 墙体穿墙约束与投影。
+    location_p1_wall_enabled: bool = False
+    #: P1 固定 z 的 2D 加权解算。
+    location_p1_fixed_z_enabled: bool = False
+    #: 四向指纹方向模式（默认关闭）：开启后 C 与 advanced 的指纹匹配按地图系
+    #: heading 选最近扇区；heading 缺失/边界时回退池化。是否启用由 T6 静态对比判定。
+    location_fp_directional_enabled: bool = False
+    #: 逐信标 bias/σ 进入三点解算（默认关闭）：开启后 B 臂（含 C 回退）在解算前扣除
+    #: 逐信标 bias，并按 σ 相对可靠度加权；是否给 C 臂正式启用由 T6 静态对比判定。
+    location_per_beacon_calib_enabled: bool = False
     fingerprint_min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB
     # 导航判定阈值（docs/现场测试方案.md 冻结值）：可在小程序设置页由测试人员修改，
     # 修改后写入 nav_policy 表并覆盖环境值；此处为环境冻结默认值。
@@ -139,6 +158,14 @@ class Settings:
                 env.get("PATHAI_LOCATION_RESIDUAL_DEGRADED_M", "4.0")
             ),
             location_params_version=env.get("PATHAI_LOCATION_PARAMS_VERSION", "unset"),
+            location_advanced_enabled=_flag(env, "PATHAI_LOC_ADVANCED_ENABLED"),
+            location_p01_knn_enabled=_flag(env, "PATHAI_LOC_P01_KNN_ENABLED"),
+            location_p02_temporal_enabled=_flag(env, "PATHAI_LOC_P02_TEMPORAL_ENABLED"),
+            location_p03_calib_enabled=_flag(env, "PATHAI_LOC_P03_CALIB_ENABLED"),
+            location_p1_wall_enabled=_flag(env, "PATHAI_LOC_P1_WALL_ENABLED"),
+            location_p1_fixed_z_enabled=_flag(env, "PATHAI_LOC_P1_FIXED_Z_ENABLED"),
+            location_fp_directional_enabled=_flag(env, "PATHAI_LOC_FP_DIRECTIONAL_ENABLED"),
+            location_per_beacon_calib_enabled=_flag(env, "PATHAI_LOC_PER_BEACON_CALIB_ENABLED"),
             fingerprint_min_margin_db=fingerprint_min_margin_db,
             nav_arrival_radius_m=float(env.get("PATHAI_NAV_ARRIVAL_RADIUS_M", "2.0")),
             nav_turn_prompt_distance_m=float(
@@ -186,6 +213,11 @@ class Settings:
     def llm_configured(self) -> bool:
         """LLM 三要素齐备才启用；缺一即降级为规则解析（不阻启动）。"""
         return bool(self.llm_base_url and self.llm_api_key and self.llm_model)
+
+
+def _flag(env: dict[str, str], name: str) -> bool:
+    """布尔开关解析：仅 1/true/yes 视为开启，缺省与其余值均为关闭。"""
+    return env.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
 def resolve_database_url(env: str, explicit_url: str) -> str:

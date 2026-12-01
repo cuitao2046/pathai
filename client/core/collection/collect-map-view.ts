@@ -40,6 +40,14 @@ export interface CollectMapDeps {
   beacons: ReadonlyArray<MapBeaconEntry>;
 }
 
+/** 地图视图快照（缩放 + 平移 + 楼层），用于重建后还原。 */
+export interface MapViewState {
+  floorId: string;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+}
+
 export interface CollectMapCallbacks {
   onReady(): void;
   /** 单击（非拖动/长按）：world 为米制坐标，screen 为画布 CSS 像素。 */
@@ -190,6 +198,27 @@ export class CollectMapView {
 
   fit(): void {
     this.viewport?.fit();
+    this.requestDraw();
+  }
+
+  /** 视图快照：采集时地图会被销毁重建，用它把缩放/平移原样带回来。 */
+  viewState(): MapViewState | null {
+    const vp = this.viewport;
+    return vp === null ? null
+      : { floorId: vp.floorId, scale: vp.scale, offsetX: vp.offsetX, offsetY: vp.offsetY };
+  }
+
+  /** 恢复视图快照：楼层不同先切层，越界按当前 bounds 夹紧。 */
+  restoreView(state: MapViewState): void {
+    const vp = this.viewport;
+    if (vp === null) return;
+    if (state.floorId !== vp.floorId) {
+      const segs = this.segmentsFor(state.floorId);
+      if (segs === undefined) return;
+      vp.setFloor(state.floorId, flatBounds(segs));
+      this.cb.onFloorChanged(state.floorId);
+    }
+    vp.restore(state.scale, state.offsetX, state.offsetY);
     this.requestDraw();
   }
 

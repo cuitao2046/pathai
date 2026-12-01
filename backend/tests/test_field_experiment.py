@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import pytest
+from pathai_backend import calibration_service, fingerprint_library
+from pathai_backend.advanced_localization import reset_calibration_cache
 from pathai_backend.fingerprint_library import ingest_export
 from pathai_backend.map_repository import MapRepository
 
@@ -351,11 +353,12 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
         })
         assert result.status_code == 200, result.text
         return result.json()
-    a = estimate("A", 1, -90)
-    b = estimate("B", 2, -90)
-    c = estimate("C", 3, -90)
-    hit = estimate("C", 4, -50)
-    assert a["paramsVersion"] != b["paramsVersion"] == c["paramsVersion"] == "field-B"
+    b = estimate("B", 1, -90)
+    c = estimate("C", 2, -90)
+    hit = estimate("C", 3, -50)
+    advanced = estimate("advanced", 4, -90)
+    assert b["paramsVersion"] == c["paramsVersion"] == advanced["paramsVersion"] == "field-B"
+    assert advanced["algorithmVersion"] == "advanced-0.1"
     assert c["positionSource"] == "trilateration" and c["fallbackReason"]
     assert c["position"] == b["position"]
     assert hit["positionSource"] == "fingerprint" and hit["fallbackReason"] is None
@@ -404,6 +407,10 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert paired["missingPointIds"] == [f"CP{i}" for i in range(2, 7)]
     # 挂起库：与 CP1 真值重合的 FP 点被排除，生产库不改动
     assert (paired["suspendRadiusM"], paired["suspendedFpIds"]) == (1.5, ["FP-TEST"])
+    # 重放对比组已调整为 B/C/advanced（去掉 A）。
+    assert set(paired["checkpoints"][0]["methods"]) == {"B", "C", "advanced"}
+    assert paired["checkpoints"][0]["methods"]["advanced"]["options"]["p01Knn"] is True
+    assert paired["checkpoints"][0]["methods"]["advanced"]["errorM"] is not None
     matched = paired["checkpoints"][0]["methods"]["C"]
     assert (matched["source"], matched["errorM"]) == ("fingerprint", 5.0)
     assert (matched["rmseDb"], matched["overlap"], matched["confidence"]) == (4.0, 3, 0.8)
@@ -481,8 +488,37 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     _, details = analyze(zip_path, replay_path, with_details=True)
     assert len(details["segments"]) == sum(metrics["counts"].values())
     assert len(details["nav_estimates"]) == 2
-    assert {row["method"] for row in details["accuracy_checkpoints"]} == {"A", "B", "C"}
+    # T6 已知朝向：额外给出 C-dir 与 C-oracle（方向模式评估臂）。
+    assert {row["method"] for row in details["accuracy_checkpoints"]} == {
+        "B", "C", "C-dir", "C-oracle", "advanced"}
     assert any(row["kind"] == "arrival" for row in details["timing_events"])
+
+    # T6 静态对比：标定文件可用时追加 B-cal/C-cal 臂，供决定是否给 C 臂开启逐信标标定；
+    # 冻结配置记录开关模式（此用例默认关闭），回放 advanced 臂不叠加标定。
+    assert client.get("/api/v1/field/configurations", headers=auth_headers).json()[
+        "configurations"][0]["perBeaconCalib"] == {"mode": "off"}
+    calib_dir = tmp_path / "radio-calib"
+    calib_dir.mkdir()
+    (calib_dir / "beacon_radio_params.json").write_text(json.dumps({
+        "status": "ok",
+        "radio": {"rssiAt1m": -65.0, "pathLossN": 2.5},
+        "beacons": {
+            f"{int(b.major)}:{int(b.minor)}": {
+                "biasDb": 2.0, "sigmaDb": 1.0, "samples": 30, "calibrated": True}
+            for b in beacons
+        },
+    }), encoding="utf-8")
+    app.state.settings = replace(
+        app.state.settings, calibration_grid_baseline_dir=calib_dir)
+    reset_calibration_cache()
+    monkeypatch.delitem(calibration._LAST_WRITE, "field_replay")
+    calibrated = client.post("/api/v1/field/replay", headers=auth_headers,
+                             json={"configId": "field-v1", "runId": "static-run"})
+    assert calibrated.status_code == 200, calibrated.text
+    methods = calibrated.json()["checkpoints"][0]["methods"]
+    assert {"B", "C", "B-cal", "C-cal"} <= set(methods)
+    assert methods["B-cal"]["calibratedBeacons"] == len(beacons)
+    assert methods["C-cal"]["source"] == "trilateration"
 
 
 def test_uturn_timing_uses_checkpoint_and_speech_started():
@@ -518,20 +554,43 @@ def test_uturn_plan_requires_exactly_one_point(client, auth_headers):
                        json=plan("UT", [point("UT-01")])).status_code == 200
     assert client.post("/api/v1/field/plans", headers=auth_headers,
                        json=plan("UT", [point("UT-01"), point("UT-02")])).status_code == 400
+    # A 组已移除；UT 仍只允许 B/C/advanced，RAW 被拒。
     rejected = segment(task="UT", segmentId="ut-a", planId="plan-UT", pointId="UT-01",
-                       orientation=None, configId="field-v1", method="A")
+                       orientation=None, configId="field-v1", method="RAW")
     assert client.post("/api/v1/field/segments", headers=auth_headers, json=rejected).status_code == 400
+
+
+def test_heading_near_picks_closest_estimate_event():
+    """T8/T9 回放：检查点没带朝向时按时间就近取估计事件的 heading。"""
+    from pathai_backend.routers.field import _heading_near
+
+    run = {"navigation": [
+        {"kind": "estimate", "t": START - 5000, "headingDeg": 10},
+        {"kind": "estimate", "t": START + 800, "headingDeg": 95},
+        {"kind": "estimate", "t": START - 300, "headingDeg": 180},
+    ]}
+    assert _heading_near(run, START) == 180
+    assert _heading_near(run, START + 900) == 95
+    assert _heading_near({"navigation": []}, START) is None
+
+
+def test_segment_checkpoint_accepts_optional_heading():
+    """旧客户端不带 headingDeg 仍可上传；新客户端带上后随段一起保存。"""
+    from pathai_backend.routers.field import Checkpoint
+
+    assert Checkpoint(t=START, pointId="CP1").headingDeg is None
+    assert Checkpoint(t=START, pointId="CP1", headingDeg=92.5).headingDeg == 92.5
 
 
 def test_replay_metrics_counts_wrong_floor():
     """errorM 为空（跨层）时仍须计入楼层正确率分母。"""
     document = {"task": "ST", "runId": "run", "checkpoints": [{
         "pointId": "ST-01",
-        "methods": {"A": {"floorId": "2", "floorCorrect": False, "errorM": None}},
+        "methods": {"advanced": {"floorId": "2", "floorCorrect": False, "errorM": None}},
     }]}
     metrics = replay_metrics([document])
-    assert metrics["tasks"]["ST"]["A"]["all"]["floorCorrectRate"] == 0.0
-    assert metrics["tasks"]["ST"]["A"]["all"]["mean"] is None
+    assert metrics["tasks"]["ST"]["advanced"]["all"]["floorCorrectRate"] == 0.0
+    assert metrics["tasks"]["ST"]["advanced"]["all"]["mean"] is None
 
 
 def test_raw_collection_feeds_existing_fit_and_library(client, app, auth_headers, tmp_path):

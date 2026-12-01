@@ -98,12 +98,12 @@ test('截断后的样本参与统计；未知三元组被忽略且不虚构 beac
   assert.ok(rows.every((r) => r.rssiMedian === -100))
 })
 
-test('参考数据来自真实台账：61 枚、ID/三元组唯一、摘要与地图版本有效', () => {
+test('参考数据来自真实台账：24 枚、ID/三元组唯一、摘要与地图版本有效', () => {
   assert.equal(ref.VENUE_ID, 'school-building-01')
-  assert.equal(ref.BEACONS.length, 61)
+  assert.equal(ref.BEACONS.length, 24)
   assert.match(ref.MAP_VERSION, /^\d{4}-\d{2}-\d{2}\.\d+$/)
   assert.match(ref.LEDGER_SHA256, /^[0-9a-f]{64}$/)
-  assert.equal(new Set(ref.BEACONS.map((b) => b.beaconId)).size, 61)
-  assert.equal(new Set(ref.BEACONS.map((b) => `${b.uuid}|${b.major}|${b.minor}`)).size, 61)
+  assert.equal(new Set(ref.BEACONS.map((b) => b.beaconId)).size, 24)
+  assert.equal(new Set(ref.BEACONS.map((b) => `${b.uuid}|${b.major}|${b.minor}`)).size, 24)
   assert.deepEqual(ref.UUIDS, [UUID])
 })

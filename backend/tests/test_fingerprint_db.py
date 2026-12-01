@@ -189,7 +189,7 @@ def _beacon_obs() -> list[tuple[str, int]]:
 
 
 def _estimate(client, headers, beacons, sequence: int, *, use_fp: bool | None = None,
-              ble_algorithm: str | None = None) -> dict:
+              ble_algorithm: str | None = None, heading: float | None = None) -> dict:
     body: dict = {
         "siteId": "school-building-01",
         "mapVersion": "latest",
@@ -204,6 +204,8 @@ def _estimate(client, headers, beacons, sequence: int, *, use_fp: bool | None = 
         body["useFingerprintDb"] = use_fp
     if ble_algorithm is not None:
         body["bleAlgorithm"] = ble_algorithm
+    if heading is not None:
+        body["imu"] = {"samples": [], "headingDeg": heading}
     resp = client.post(ESTIMATE_URL, json=body, headers=headers)
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -781,3 +783,210 @@ class TestVersionsAndRollback:
         )
         assert resp.status_code == 404
         assert resp.json()["error"]["code"] == "VERSION_NOT_FOUND"
+
+
+#: 四向样例：A 在 N 最强（-60），B 在 E 最强（-60）；池化后两点同为 -75。
+SECTOR_RSSI = {
+    "N": (-60, -90),
+    "E": (-70, -60),
+    "S": (-80, -70),
+    "W": (-90, -80),
+}
+
+
+def _sector_record(fp_id: str, coords: list[float], orientation: str, base: int) -> dict:
+    record = _record(fp_id, (base, base, base), coords=coords)
+    record["orientation"] = orientation
+    return record
+
+
+def _sector_library(index: int = 0) -> list[dict]:
+    """四向样例库；同点位不同朝向使用不同 collectedAt（合并键是 fpId+collectedAt）。"""
+    records = []
+    for minute, orientation in enumerate(("N", "E", "S", "W")):
+        rssi_a, rssi_b = SECTOR_RSSI[orientation]
+        for fp_id, coords, base in (
+            ("G1-A", [0.0, 0.0], rssi_a),
+            ("G1-B", [10.0, 10.0], rssi_b),
+        ):
+            record = _sector_record(fp_id, coords, orientation, base)
+            record["collectedAt"] = f"2026-11-09T10:{index:02d}:{minute:02d}Z"
+            records.append(record)
+    return records
+
+
+class _Pkg:
+    """最小地图包替身：查询只用到信标目录与楼层键。"""
+
+    def __init__(self) -> None:
+        from types import SimpleNamespace
+
+        self.beacons = [
+            SimpleNamespace(beaconId=key, major=1, minor=minor)
+            for key, minor in (BEACON_1, BEACON_2, BEACON_3)
+        ]
+        self.floors = {"1": SimpleNamespace()}
+
+
+def _query(version: str, heading: float | None, *, directional: bool,
+           rssi: tuple[int, int, int] = (-60, -60, -60)):
+    """直接调用库函数（HTTP 查询不暴露 heading）：返回 (命中, 诊断)。"""
+    from types import SimpleNamespace
+
+    from pathai_backend import fingerprint_library
+    from pathai_backend.database import session_scope
+
+    with session_scope() as db:
+        matches = [
+            SimpleNamespace(beaconId=key, rssi=value)
+            for (key, _minor), value in zip((BEACON_1, BEACON_2, BEACON_3), rssi)
+        ]
+        return fingerprint_library.query_with_diagnostics(
+            db, pkg=_Pkg(), beacons=matches,
+            frozen={"libraryVersion": version, "minOverlap": 3, "maxRmse": 8.0,
+                    "confidenceRmse": 20.0, "minConfidence": 0.55, "minMargin": 1.0},
+            directional=directional, heading_deg=heading)
+
+
+def test_normalize_record_keeps_orientation():
+    from pathai_backend.fingerprint_library import _normalize_record
+
+    record = _record("G1-001", (-60, -65, -70))
+    record["orientation"] = "n"
+    assert _normalize_record(record)["orientation"] == "N"
+    record["orientation"] = 270
+    assert _normalize_record(record)["orientation"] == "W"
+    record["orientation"] = 45
+    assert "orientation" not in _normalize_record(record)
+    del record["orientation"]
+    # 旧导出无朝向：哈希口径保持不变（不新增字段）。
+    assert "orientation" not in _normalize_record(record)
+
+
+@pytest.mark.parametrize(
+    ("heading", "expected"),
+    [(0, "N"), (20, "N"), (355, "N"), (90, "E"), (100, "E"), (180, "S"), (270, "W")],
+)
+def test_sector_for_heading_ring_selection(heading, expected):
+    from pathai_backend.fingerprint_library import sector_for_heading
+
+    assert sector_for_heading(heading) == expected
+
+
+@pytest.mark.parametrize("heading", [None, 45, 135, 225, 315, float("nan")])
+def test_sector_for_heading_falls_back_on_boundary_or_missing(heading):
+    from pathai_backend.fingerprint_library import sector_for_heading
+
+    assert sector_for_heading(heading) is None
+
+
+class TestDirectionalQuery:
+    def test_ingest_writes_pooled_points_and_sectors(self, fp_client):
+        from pathai_backend.database import session_scope
+        from pathai_backend.models import FingerprintLibraryPoint, FingerprintLibrarySector
+
+        summary = _ingest(fp_client, _sector_library())
+        with session_scope() as db:
+            points = db.query(FingerprintLibraryPoint).filter_by(version=summary["version"]).all()
+            sectors = db.query(FingerprintLibrarySector).filter_by(
+                version=summary["version"]).all()
+        assert len(points) == 2
+        assert len(sectors) == 8
+        assert {row.orientation for row in sectors} == {"N", "E", "S", "W"}
+
+    def test_directional_selects_nearest_sector(self, fp_client):
+        summary = _ingest(fp_client, _sector_library())
+        version = summary["version"]
+        # 朝北：A 的 N 扇区与实况完全一致。
+        north, _, north_diag = _query(version, 0, directional=True)
+        assert (north.fp_id, north.rmse_db) == ("G1-A", 0.0)
+        assert north_diag.direction["sector"] == "N"
+        # 朝东：B 的 E 扇区一致。
+        east, _, east_diag = _query(version, 90, directional=True)
+        assert (east.fp_id, east.rmse_db) == ("G1-B", 0.0)
+        assert east_diag.direction["sector"] == "E"
+
+    def test_pooled_mode_is_orientation_agnostic(self, fp_client):
+        """默认模式行为不变：四向混采后两点池化向量相同 → 统一超阈值不命中。"""
+        summary = _ingest(fp_client, _sector_library())
+        hit, reason, diag = _query(summary["version"], 0, directional=False)
+        assert hit is None and reason == "rmse_too_large"
+        assert diag.direction is None
+
+    def test_boundary_and_missing_heading_fall_back_to_pooled(self, fp_client):
+        summary = _ingest(fp_client, _sector_library())
+        for heading in (45, None):
+            hit, reason, diag = _query(summary["version"], heading, directional=True)
+            assert hit is None and reason == "rmse_too_large"
+            assert diag.direction["sector"] is None
+            # 全部候选回退池化向量。
+            assert diag.direction["pooledFallbackCount"] == 2
+
+    def test_old_library_without_sectors_falls_back_to_pooled(self, fp_client):
+        summary = _ingest(
+            fp_client,
+            [
+                _record("G1-001", RSSI_TRILAT),
+                _record("G1-002", tuple(rssi + 2 for rssi in RSSI_TRILAT),
+                        coords=[-10.0, -10.0]),
+            ],
+        )
+        pooled, _, _ = _query(summary["version"], 0, directional=False,
+                              rssi=RSSI_TRILAT)
+        directional, reason, diag = _query(summary["version"], 0, directional=True,
+                                           rssi=RSSI_TRILAT)
+        assert (directional.fp_id, directional.rmse_db) == (pooled.fp_id, pooled.rmse_db)
+        assert diag.direction["sectorRowCount"] == 0
+        assert diag.direction["pooledFallbackCount"] == 2
+
+    def test_oracle_picks_best_sector(self, fp_client):
+        from pathai_backend import fingerprint_library
+        from pathai_backend.database import session_scope
+
+        summary = _ingest(fp_client, _sector_library())
+        from types import SimpleNamespace
+
+        matches = [SimpleNamespace(beaconId=key, rssi=-60)
+                   for (key, _minor) in (BEACON_1, BEACON_2, BEACON_3)]
+        with session_scope() as db:
+            hit, _, _, sector = fingerprint_library.query_oracle(
+                db, pkg=_Pkg(), beacons=matches,
+                frozen={"libraryVersion": summary["version"], "minOverlap": 3,
+                        "maxRmse": 8.0, "confidenceRmse": 20.0,
+                        "minConfidence": 0.55, "minMargin": 0.0})
+        assert sector in ("N", "E")
+        assert hit.rmse_db == 0.0
+
+    def test_prune_deletes_sectors_with_details(self, fp_client):
+        from pathai_backend.database import session_scope
+        from pathai_backend.models import FingerprintLibrarySector
+
+        versions = []
+        for index in range(11):
+            summary = _ingest(fp_client, _sector_library(index), file_name=f"fp-{index}.json")
+            versions.append(summary["version"])
+        assert summary["prunedVersions"] == [versions[0]]
+        with session_scope() as db:
+            remaining = db.query(FingerprintLibrarySector).filter_by(
+                version=versions[0]).count()
+            active = db.query(FingerprintLibrarySector).filter_by(
+                version=versions[-1]).count()
+        assert (remaining, active) == (0, 8)
+
+
+def test_directional_switch_changes_online_estimate(fp_app, fp_client, fp_headers):
+    """开关关闭：池化匹配（四向混采后回退三点）；开启：按 heading 命中正确点位。"""
+    _ingest(fp_client, _sector_library())
+    live = [(BEACON_1[0], -60), (BEACON_2[0], -60), (BEACON_3[0], -60)]
+    off = _estimate(fp_client, fp_headers, live, sequence=1, use_fp=True, heading=0)
+    assert off["positionSource"] == "trilateration"
+
+    fp_app.state.settings = replace(
+        fp_app.state.settings, location_fp_directional_enabled=True)
+    on = _estimate(fp_client, fp_headers, live, sequence=2, use_fp=True, heading=0)
+    assert on["positionSource"] == "fingerprint"
+    assert on["fingerprint"]["fpId"] == "G1-A"
+    # heading 缺失：方向模式自动回退池化，与关闭时同解。
+    missing = _estimate(fp_client, fp_headers, live, sequence=3, use_fp=True)
+    assert missing["positionSource"] == "trilateration"
+

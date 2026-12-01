@@ -80,14 +80,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--floors", default="1,2", help="评估楼层, 逗号分隔, 如 1")
     ap.add_argument("--only", default="", help="只评估指定方案键, 如 A_manual_ble_deploy")
+    ap.add_argument("--target", default="result/fingerprint_grid_routes.json",
+                    help="评估目标点文件(相对项目根)")
     ap.add_argument("--out", default="result/beacon_deployment_evaluation.json",
                     help="报告输出路径(相对项目根)")
     args = ap.parse_args()
     FLOORS = [f.strip() for f in args.floors.split(",") if f.strip()]
     ONLY = args.only or None
     geo = json.load(open(GEO, encoding="utf-8"))
-    target = json.load(open(TARGET, encoding="utf-8"))
-    report = {"target": TARGET.name, "gdopMax": GDOP_MAX, "dOutMax": D_OUT_MAX,
+    target_path = ROOT / args.target
+    target = json.load(open(target_path, encoding="utf-8"))
+    report = {"target": target_path.name, "gdopMax": GDOP_MAX, "dOutMax": D_OUT_MAX,
               "floors": FLOORS, "plans": {}}
     for key, p in PLANS.items():
         if ONLY and key != ONLY:

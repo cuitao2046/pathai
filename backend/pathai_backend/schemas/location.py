@@ -58,7 +58,7 @@ class LocationEstimateRequest(StrictModel):
     #: 日常定位的 BLE 解算选择。指纹命中优先，冻结实验由实验配置决定。
     bleAlgorithm: Literal["legacy", "robust_rssi"] = "legacy"
     experimentConfigId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    experimentMethod: Literal["A", "B", "C"] | None = None
+    experimentMethod: Literal["B", "C", "advanced"] | None = None
     #: 查周边动作：同一次定位响应内附上 8m 内周边要素清单。
     #: 缺省为 False，请求体与旧版一致且不额外计算。
     includeSurroundings: bool = False

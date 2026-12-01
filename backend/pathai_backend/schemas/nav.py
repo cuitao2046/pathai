@@ -101,7 +101,7 @@ class NavigationExperiment(StrictModel):
     configId: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     runId: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
     planId: str = Field(pattern=r"^[A-Za-z0-9_-]{1,128}$")
-    method: Literal["A", "B", "C"]
+    method: Literal["B", "C", "advanced"]
 
 
 class CreateSessionRequest(StrictModel):

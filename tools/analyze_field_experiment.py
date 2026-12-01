@@ -294,7 +294,7 @@ def replay_documents(replay):
 
 
 def replay_metrics(replay):
-    """A/B/C accuracy from ``/field/replay`` documents, with all/hit-only views."""
+    """B/C/advanced accuracy from ``/field/replay`` documents, with all/hit-only views."""
     documents = replay_documents(replay)
     tasks = {}
     sources = Counter()
@@ -560,7 +560,7 @@ def fit_summary(nav):
 
 
 def navigation_metrics(segments, jump_threshold):
-    """Availability metrics overall and per method (A/B/C), computed from recorded events."""
+    """Availability metrics overall and per method (B/C/advanced), computed from recorded events."""
     methods = sorted({segment["method"] for segment in segments})
     return {
         **_availability(segments, jump_threshold),
@@ -595,7 +595,7 @@ def _timing(navigation):
 
 
 def timing_metrics(navigation):
-    """Instruction/arrival timing overall and per method (A/B/C)."""
+    """Instruction/arrival timing overall and per method (B/C/advanced)."""
     methods = sorted({run["method"] for run in navigation})
     return {
         **_timing(navigation),

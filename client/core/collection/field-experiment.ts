@@ -1,7 +1,7 @@
 export const FIELD_ORIENTATIONS = ['N', 'E', 'S', 'W'] as const;
 export type FieldOrientation = typeof FIELD_ORIENTATIONS[number];
 export type FieldTask = 'CAL' | 'FP' | 'ST' | 'NV' | 'UT';
-export type FieldMethod = 'A' | 'B' | 'C';
+export type FieldMethod = 'B' | 'C' | 'advanced';
 /** T4 每朝向基准窗口：到点仍未达标则延长到 FINGERPRINT_MAX_SECONDS。 */
 export const FINGERPRINT_BASE_SECONDS = 25;
 /** T4 上限：延长窗口到点仍不达标即标「疑似异常」。 */
@@ -40,7 +40,6 @@ export interface FrozenFieldConfig {
   configId: string;
   mapVersion: string;
   frozenAt: number;
-  A: { paramsVersion: string };
   B: { paramsVersion: string };
   C: { libraryVersion: string; fallback: 'B' };
 }
@@ -54,12 +53,18 @@ export interface NavExperimentSelection {
 
 export function rotatedFieldMethod(dayIndex: number, completed: number): FieldMethod | undefined {
   if (!Number.isInteger(completed) || completed < 0 || completed >= 9) return undefined;
-  const methods = ['A', 'B', 'C'] as const;
+  const methods = ['B', 'C', 'advanced'] as const;
   return methods[(dayIndex + Math.floor(completed / 3) + completed % 3) % 3];
 }
 
 export interface FieldFrame { t: number; beacon: string; rssi: number }
-export interface FieldCheckpoint { t: number; pointId: string; undo: boolean }
+export interface FieldCheckpoint {
+  t: number;
+  pointId: string;
+  undo: boolean;
+  /** 打点瞬间的地图系朝向（0-360，罗盘+设置偏移）；不可用时缺省。 */
+  headingDeg?: number | null;
+}
 export interface FieldSegment {
   segmentId: string;
   runId: string;
@@ -79,7 +84,7 @@ export interface FieldSegment {
   retryOf?: string;
   rssi: FieldFrame[];
   checkpoints: FieldCheckpoint[];
-  method?: 'A' | 'B' | 'C' | 'RAW';
+  method?: 'B' | 'C' | 'advanced' | 'RAW';
   configId?: string;
   navigation?: Record<string, unknown>[];
 }

@@ -49,11 +49,11 @@ python -m unittest discover -s tests
 | `school_building_01_map_v9.geojson` | 语义地图（v9.0.0，geometry/semantic/topology/skeleton/walkable_regions/accessibility 六图层 + 跨层边） |
 | `floor_layout_v9_interactive.html` | 交互式楼层图（图层开关/详情/路由演示/拓扑编辑） |
 | `skeleton_manual_parsed.json` | 手动骨架标注（存在时优先于自动中轴） |
-| `ble_deployment.json` | 信标台账（当前 61 枚：F1 52 / F2 9） |
-| `fingerprint_grid.json` | 指纹采集网格（全楼，2m 间距，1434 点） |
-| `fingerprint_grid_routes.json` | 指纹采集网格（路线，1m 间距，647 点） |
+| `ble_deployment.json` | 信标台账（当前 24 枚：F1 24 / F2 0） |
+| `fingerprint_grid.json` | 指纹采集网格（全楼 2133 点：F1 1471 / F2 662；2m 基础 + 交叉口/门口/高风险 1m 加密） |
+| `fingerprint_grid_routes.json` | 指纹采集网格（路线，280 点，F1） |
 | `fingerprint_valid_region.json` | 指纹采集有效区域多边形 |
-| `beacon_deployment_evaluation.json` | 信标部署覆盖评估（≥3 信标可见覆盖率等） |
+| `beacon_deployment_evaluation_1f.json` | 1F 信标部署覆盖评估（当前 24 枚，280 个路线点） |
 
 ## 导航规则（与前端 Dijkstra 同步）
 

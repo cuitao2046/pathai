@@ -580,3 +580,38 @@ class TestSequenceGuard:
         )
         assert resp.status_code == 400
         assert resp.json()["error"]["code"] == "INVALID_REQUEST"
+
+
+class TestPerBeaconCalibration:
+    """逐信标 bias/σ 开关（默认关闭）：开启后 B 臂参数版本留痕。"""
+
+    def test_switch_off_keeps_params_version(self, client, auth_headers, rich_maps):
+        body = _estimate(client, auth_headers, [("BK-01-001", -60), ("BK-01-004", -62),
+                                                ("BK-01-005", -64)])
+        assert body["paramsVersion"] == "unset"
+
+    def test_switch_on_applies_calibration(self, client, app, auth_headers, rich_maps,
+                                           tmp_path):
+        from pathai_backend.advanced_localization import reset_calibration_cache
+
+        pkg = app.state.map_repository.latest("school-building-01").pkg
+        payload = {
+            "status": "ok",
+            "radio": {"rssiAt1m": -71.0, "pathLossN": 2.0},
+            "beacons": {
+                f"{int(b.major)}:{int(b.minor)}": {
+                    "biasDb": 1.5, "sigmaDb": 1.0, "samples": 30, "calibrated": True}
+                for b in pkg.beacons if b.major is not None and b.minor is not None
+            },
+        }
+        (tmp_path / "beacon_radio_params.json").write_text(
+            json.dumps(payload), encoding="utf-8")
+        app.state.settings = replace(
+            app.state.settings,
+            location_per_beacon_calib_enabled=True,
+            calibration_grid_baseline_dir=tmp_path,
+        )
+        reset_calibration_cache()
+        body = _estimate(client, auth_headers, [("BK-01-001", -60), ("BK-01-004", -62),
+                                                ("BK-01-005", -64)])
+        assert body["paramsVersion"] == "unset+pbcal"

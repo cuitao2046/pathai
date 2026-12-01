@@ -34,6 +34,7 @@ from pathai_backend.models import (
     FingerprintLibraryPoint,
     FingerprintLibraryPointer,
     FingerprintLibraryRecord,
+    FingerprintLibrarySector,
     FingerprintLibraryVersion,
 )
 
@@ -66,6 +67,12 @@ MATCH_MAX_RMSE_DB = 8.0
 MATCH_MIN_CONFIDENCE = 0.55
 MATCH_CONFIDENCE_RMSE_DB = 20.0
 
+#: 四向扇区：采集者面向的地图方向（N=0°、E=90°、S=180°、W=270°）。
+ORIENTATIONS = ("N", "E", "S", "W")
+ORIENTATION_DEGREES = {"N": 0.0, "E": 90.0, "S": 180.0, "W": 270.0}
+#: 扇区半宽：heading 与扇区中心夹角超过该值即视为边界（回退池化）。
+SECTOR_HALF_WIDTH_DEG = 45.0
+
 
 class FingerprintLibraryError(Exception):
     def __init__(self, status_code: int, code: str, message: str) -> None:
@@ -91,6 +98,53 @@ class FingerprintMatch:
 def beacon_key(beacon: dict[str, Any]) -> str:
     """记录/地图信标统一键：major:minor（uuid 全场一致，不重复占用体积）。"""
     return f"{int(beacon['major'])}:{int(beacon['minor'])}"
+
+
+def normalize_orientation(value: Any) -> str | None:
+    """朝向归一：接受 N/E/S/W 或 0/90/180/270，其余返回 None（视为未标注）。"""
+    if isinstance(value, str):
+        text = value.strip().upper()
+        if text in ORIENTATION_DEGREES:
+            return text
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        deg = float(value)
+        if not math.isfinite(deg):
+            return None
+        deg %= 360.0
+        for name, center in ORIENTATION_DEGREES.items():
+            if abs(deg - center) < 1e-6:
+                return name
+    return None
+
+
+def sector_for_heading(heading_deg: float | None) -> str | None:
+    """地图系 heading → 最近扇区；缺失/非有限/恰在扇区边界时返回 None（回退池化）。"""
+    if heading_deg is None or isinstance(heading_deg, bool):
+        return None
+    try:
+        deg = float(heading_deg)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(deg):
+        return None
+    deg %= 360.0
+    best_name: str | None = None
+    best_diff = float("inf")
+    for name, center in ORIENTATION_DEGREES.items():
+        # 环形夹角：0/360 不跨界。
+        diff = abs((deg - center + 180.0) % 360.0 - 180.0)
+        if diff < best_diff:
+            best_name, best_diff = name, diff
+    # 恰在扇区边界（±45°）：不猜方向，回退池化。
+    if best_name is None or abs(best_diff - SECTOR_HALF_WIDTH_DEG) < 1e-6:
+        return None
+    return best_name
 
 
 def record_sha(record: dict[str, Any]) -> str:
@@ -247,6 +301,10 @@ def _normalize_record(raw: Any) -> dict[str, Any]:
         "collectedAt": collected_at,
         "beacons": clean,
     }
+    # 四向采集的朝向（可选）：旧导出无该字段 → 保持缺失，不改变既有内容哈希。
+    orientation = normalize_orientation(raw.get("orientation"))
+    if orientation is not None:
+        normalized["orientation"] = orientation
     # 采集时的网格/参数版本（可选）：用于入库版本追溯
     for field in ("gridVersion", "paramsVersion"):
         value = raw.get(field)
@@ -401,19 +459,28 @@ def _existing_records(
     }
 
 
-def _aggregate_points(records: dict[tuple[str, str], dict[str, Any]]) -> list[dict[str, Any]]:
+def _aggregate_points(
+    records: dict[tuple[str, str], dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """按点聚合：返回 (池化点, 四向扇区)。
+
+    - 池化点始终生成，默认查询行为与旧版本一致；
+    - 扇区仅在记录带 orientation 时生成（同点位同朝向取中位 RSSI）；
+      旧数据没有朝向 → 扇区为空，方向模式查询自动回退池化。
+    """
     grouped: dict[str, list[dict[str, Any]]] = {}
     for record in records.values():
         grouped.setdefault(record["fpId"], []).append(record)
     points: list[dict[str, Any]] = []
+    sectors: list[dict[str, Any]] = []
     for fp_id, items in grouped.items():
         buckets: dict[str, list[float]] = {}
         floor_id = items[0]["floor"]
+        x, y = items[0]["coordinates"]
         for item in items:
             for beacon in item["beacons"]:
                 buckets.setdefault(beacon_key(beacon), []).append(float(beacon["rssi"]))
         vector = {key: round(float(statistics.median(vals)), 1) for key, vals in buckets.items()}
-        x, y = items[0]["coordinates"]
         points.append(
             {
                 "fpId": fp_id,
@@ -425,7 +492,36 @@ def _aggregate_points(records: dict[tuple[str, str], dict[str, Any]]) -> list[di
                 "vector": vector,
             }
         )
-    return points
+        # 扇区：按朝向分组，同一朝向多条记录取中位 RSSI。
+        by_orientation: dict[str, list[dict[str, Any]]] = {}
+        for item in items:
+            orientation = item.get("orientation")
+            if orientation is not None:
+                by_orientation.setdefault(orientation, []).append(item)
+        for orientation, sector_items in by_orientation.items():
+            sector_buckets: dict[str, list[float]] = {}
+            for item in sector_items:
+                for beacon in item["beacons"]:
+                    sector_buckets.setdefault(beacon_key(beacon), []).append(
+                        float(beacon["rssi"])
+                    )
+            sector_vector = {
+                key: round(float(statistics.median(vals)), 1)
+                for key, vals in sector_buckets.items()
+            }
+            sectors.append(
+                {
+                    "fpId": fp_id,
+                    "orientation": orientation,
+                    "floorId": floor_id,
+                    "x": float(x),
+                    "y": float(y),
+                    "recordCount": len(sector_items),
+                    "beaconCount": len(sector_vector),
+                    "vector": sector_vector,
+                }
+            )
+    return points, sectors
 
 
 def _dominant_version(
@@ -481,6 +577,11 @@ def _prune_versions(
         session.execute(
             delete(FingerprintLibraryPoint).where(
                 FingerprintLibraryPoint.version == row.version
+            )
+        )
+        session.execute(
+            delete(FingerprintLibrarySector).where(
+                FingerprintLibrarySector.version == row.version
             )
         )
         row.details_pruned = True
@@ -592,7 +693,7 @@ def ingest_export(
 
     version_id = _version_id()
     now = int(datetime.now(timezone.utc).timestamp())
-    points = _aggregate_points(merged)
+    points, sectors = _aggregate_points(merged)
     row = FingerprintLibraryVersion(
         version=version_id,
         site_id=site_id,
@@ -646,6 +747,20 @@ def ingest_export(
                 record_count=point["recordCount"],
                 beacon_count=point["beaconCount"],
                 vector_json=json.dumps(point["vector"], separators=(",", ":")),
+            )
+        )
+    for sector in sectors:
+        session.add(
+            FingerprintLibrarySector(
+                version=version_id,
+                fp_id=sector["fpId"],
+                orientation=sector["orientation"],
+                floor_id=sector["floorId"],
+                x=sector["x"],
+                y=sector["y"],
+                record_count=sector["recordCount"],
+                beacon_count=sector["beaconCount"],
+                vector_json=json.dumps(sector["vector"], separators=(",", ":")),
             )
         )
     pointer = session.get(FingerprintLibraryPointer, site_id)
@@ -818,6 +933,8 @@ class MatchDiagnostics:
     confidence: float | None
     margin_db: float | None
     reason: str | None
+    #: 方向模式诊断（仅方向查询构建）：扇区、扇区行数与池化回退点数。
+    direction: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -830,10 +947,11 @@ class MatchDiagnostics:
             "marginDb": (None if self.margin_db is None or math.isinf(self.margin_db)
                          else round(self.margin_db, 3)),
             "reason": self.reason,
+            "direction": self.direction,
         }
 
 
-def _candidate(rmse: float, row: FingerprintLibraryPoint, overlap: int,
+def _candidate(rmse: float, row: Any, overlap: int,
                coverage: float) -> dict[str, Any]:
     return {"fpId": row.fp_id, "floorId": row.floor_id, "x": row.x, "y": row.y,
             "rmseDb": round(rmse, 3), "overlap": overlap, "coverage": round(coverage, 3)}
@@ -841,14 +959,15 @@ def _candidate(rmse: float, row: FingerprintLibraryPoint, overlap: int,
 
 def _diagnostics(library_version: str | None, live_count: int, excluded_count: int,
                  scored: list, reason: str | None, confidence: float | None = None,
-                 margin: float | None = None) -> MatchDiagnostics:
+                 margin: float | None = None,
+                 direction: dict[str, Any] | None = None) -> MatchDiagnostics:
     candidates = [_candidate(*item) for item in sorted(scored, key=lambda item: item[0])[:3]]
     return MatchDiagnostics(
         library_version=library_version, live_beacon_count=live_count,
         excluded_count=excluded_count, best=candidates[0] if candidates else None,
         candidates=candidates,
         confidence=None if confidence is None else round(min(1.0, confidence), 3),
-        margin_db=margin, reason=reason,
+        margin_db=margin, reason=reason, direction=direction,
     )
 
 
@@ -863,6 +982,8 @@ def _match(
     min_margin_db: float,
     exclude_fp_ids: set[str] | None,
     collect_diagnostics: bool,
+    directional: bool = False,
+    heading_deg: float | None = None,
 ) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics | None]:
     active = (session.get(FingerprintLibraryVersion, frozen["libraryVersion"])
               if frozen else active_version(session, site_id))
@@ -894,10 +1015,38 @@ def _match(
             FingerprintLibraryPoint.version == active.version
         )
     ).all()
+    direction_info: dict[str, Any] | None = None
+    if directional:
+        # 方向模式：按地图系 heading 选最近扇区；缺该扇区的点位回退池化向量，
+        # 保证候选集与池化模式一致（差异只来自向量本身，便于 A/B 归因）。
+        sector = sector_for_heading(heading_deg)
+        sector_rows = session.scalars(
+            select(FingerprintLibrarySector).where(
+                FingerprintLibrarySector.version == active.version
+            )
+        ).all()
+        by_fp = {row.fp_id: row for row in sector_rows if row.orientation == sector}
+        chosen = []
+        fallback = 0
+        for row in rows:
+            sector_row = by_fp.get(row.fp_id)
+            if sector_row is not None:
+                chosen.append(sector_row)
+            else:
+                chosen.append(row)
+                fallback += 1
+        rows = chosen
+        direction_info = {
+            "enabled": True,
+            "headingDeg": None if heading_deg is None else round(float(heading_deg) % 360.0, 3),
+            "sector": sector,
+            "sectorRowCount": len(by_fp),
+            "pooledFallbackCount": fallback,
+        }
     excluded_count = (sum(1 for row in rows if row.fp_id in exclude_fp_ids)
                       if exclude_fp_ids else 0)
-    best: tuple[float, FingerprintLibraryPoint, int, float] | None = None
-    scored: list[tuple[float, FingerprintLibraryPoint, int, float]] = []
+    best: tuple[float, Any, int, float] | None = None
+    scored: list[tuple[float, Any, int, float]] = []
     second_rmse = float("inf")
     for row in rows:
         if row.floor_id not in floors:
@@ -923,7 +1072,8 @@ def _match(
 
     if best is None:
         return None, "no_overlap", (
-            _diagnostics(active.version, len(live), excluded_count, scored, "no_overlap")
+            _diagnostics(active.version, len(live), excluded_count, scored, "no_overlap",
+                         direction=direction_info)
             if collect_diagnostics else None)
     rmse, row, overlap, coverage = best
     confidence = max(0.0, 1.0 - rmse / confidence_rmse) * coverage
@@ -945,7 +1095,7 @@ def _match(
     diagnostics = None
     if collect_diagnostics:
         diagnostics = _diagnostics(active.version, len(live), excluded_count, scored,
-                                   reason, confidence, margin)
+                                   reason, confidence, margin, direction_info)
     return match, reason, diagnostics
 
 
@@ -958,12 +1108,18 @@ def query(
     floor_hint: str | None = None,
     frozen: dict | None = None,
     min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB,
+    directional: bool = False,
+    heading_deg: float | None = None,
 ) -> tuple[FingerprintMatch | None, str | None]:
-    """返回 (命中, 未命中原因)。原因用于客户端/日志解释降级。"""
+    """返回 (命中, 未命中原因)。原因用于客户端/日志解释降级。
+
+    `directional=True` 时按地图系 heading 选最近扇区；heading 缺失或处于
+    扇区边界时自动回退池化，行为与默认模式一致。
+    """
     match, reason, _ = _match(
         session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
         frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=None,
-        collect_diagnostics=False)
+        collect_diagnostics=False, directional=directional, heading_deg=heading_deg)
     return match, reason
 
 
@@ -977,14 +1133,47 @@ def query_with_diagnostics(
     frozen: dict | None = None,
     min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB,
     exclude_fp_ids: set[str] | None = None,
+    directional: bool = False,
+    heading_deg: float | None = None,
 ) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics]:
     """离线评估用查询：支持挂起库（排除指定 FP 点）并返回最佳候选诊断。"""
     match, reason, diagnostics = _match(
         session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
         frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=exclude_fp_ids,
-        collect_diagnostics=True)
+        collect_diagnostics=True, directional=directional, heading_deg=heading_deg)
     assert diagnostics is not None  # collect_diagnostics=True 保证非空
     return match, reason, diagnostics
+
+
+def query_oracle(
+    session: Session,
+    *,
+    pkg: Any,
+    beacons: list[Any],
+    site_id: str = DEFAULT_SITE_ID,
+    floor_hint: str | None = None,
+    frozen: dict | None = None,
+    min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB,
+    exclude_fp_ids: set[str] | None = None,
+) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics, str | None]:
+    """离线 oracle（上界）：四个扇区各查一次，取最佳 RMSE 的一组。
+
+    仅用于重放评估，回答「若朝向判断完全正确，方向信息最多值多少」，
+    不参与任何在线选择，也不进入方案排名。
+    """
+    best: tuple[float, FingerprintMatch | None, str | None, MatchDiagnostics, str] | None = None
+    for orientation in ORIENTATIONS:
+        match, reason, diagnostics = query_with_diagnostics(
+            session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
+            frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=exclude_fp_ids,
+            directional=True, heading_deg=ORIENTATION_DEGREES[orientation])
+        rmse = (match.rmse_db if match is not None
+                else diagnostics.best["rmseDb"] if diagnostics.best
+                else float("inf"))
+        if best is None or rmse < best[0]:
+            best = (rmse, match, reason, diagnostics, orientation)
+    assert best is not None  # ORIENTATIONS 非空
+    return best[1], best[2], best[3], best[4]
 
 
 def fp_ids_near(session: Session, *, version: str,

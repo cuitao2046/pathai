@@ -91,7 +91,7 @@ export class FieldNavigationRecorder {
       segmentId: `${plan.batch}-${plan.task}-${selection.method}-${fieldId()}`, runId: selection.runId,
       task: plan.task, batch: plan.batch, planId: plan.planId, part: 1, startedAtEpoch: now,
       endedAtEpoch: now, mapVersion: plan.mapVersion,
-      paramsVersion: config[selection.method === 'A' ? 'A' : 'B'].paramsVersion,
+      paramsVersion: config.B.paramsVersion,
       deviceId: this.store.deviceId, status: 'aborted', method: selection.method,
       configId: config.configId, rssi: [], checkpoints: [], navigation: [],
     };
@@ -151,11 +151,18 @@ export class FieldNavigationRecorder {
   get needsSaveRetry(): boolean { return this.finalized && this.segment !== null; }
   get canUndo(): boolean { return !this.finalized && this.lastCheckpoint > 0 && Date.now() - this.lastCheckpoint <= 2000; }
 
-  mark(): void {
+  mark(headingDeg?: number | null): void {
     const point = this.run.plan.points[this.count];
     if (!point || !this.segment || this.finalized) return;
     this.lastCheckpoint = Date.now();
-    this.segment.checkpoints.push({ t: this.lastCheckpoint, pointId: point.pointId, undo: false });
+    // T8/T9 始终记录打点朝向（无论方向模式是否开启），供回放做方向匹配与审计。
+    const heading = typeof headingDeg === 'number' && Number.isFinite(headingDeg)
+      ? ((headingDeg % 360) + 360) % 360
+      : null;
+    this.segment.checkpoints.push({
+      t: this.lastCheckpoint, pointId: point.pointId, undo: false,
+      ...(heading === null ? {} : { headingDeg: heading }),
+    });
     this.persistDraft();
   }
 

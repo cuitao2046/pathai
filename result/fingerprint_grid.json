@@ -4,7 +4,7 @@
   "venueName": "初中学部1#教学楼",
   "version": "11.1.1",
   "generator": "generate_fingerprint_grid.py",
-  "generatedAt": "2026-11-29T05:43:59.132016+00:00",
+  "generatedAt": "2026-11-29T09:30:10.976719+00:00",
   "mode": "full",
   "layers": {
     "design": "全楼部署假设：2m 底网 + 路口/门口/高风险 1m 细分，不做覆盖裁剪",
@@ -319,17 +319,17 @@
   ],
   "summary": {
     "1": {
-      "total": 1456,
-      "base2m": 599,
+      "total": 1471,
+      "base2m": 614,
       "split1m": 857,
       "byRegion": {
         "intersection": 645,
-        "normal": 599,
+        "normal": 614,
         "doorway": 157,
         "high_risk": 55
       },
       "byTier": {
-        "2m": 599,
+        "2m": 614,
         "1m": 857
       },
       "triggers": {
@@ -352,13 +352,13 @@
       "wallClearanceMoved": 0,
       "wallClearanceEnabled": false,
       "wallUnder03m": 41,
-      "collectable": 244,
-      "collectablePlan10m": 244,
-      "collectableGeo15m": 511,
-      "routeTagged": 228,
-      "routeCollectablePlan10m": 199,
-      "collectableWithSim": 287,
-      "routeCollectableWithSim": 200,
+      "collectable": 259,
+      "collectablePlan10m": 259,
+      "collectableGeo15m": 526,
+      "routeTagged": 243,
+      "routeCollectablePlan10m": 214,
+      "collectableWithSim": 302,
+      "routeCollectableWithSim": 215,
       "simAdded": 43,
       "simBeaconAdds": {
         "SIM-BK-01-001": 40,
@@ -426,15 +426,15 @@
       }
     },
     "total": {
-      "total": 2118,
-      "base2m": 876,
+      "total": 2133,
+      "base2m": 891,
       "split1m": 1242,
-      "collectablePlan10m": 244,
-      "collectableGeo15m": 511,
-      "routeTagged": 228,
-      "routeCollectablePlan10m": 199,
-      "collectableWithSim": 304,
-      "routeCollectableWithSim": 200,
+      "collectablePlan10m": 259,
+      "collectableGeo15m": 526,
+      "routeTagged": 243,
+      "routeCollectablePlan10m": 214,
+      "collectableWithSim": 319,
+      "routeCollectableWithSim": 215,
       "simAdded": 60,
       "simBeaconAdds": {
         "SIM-BK-01-001": 40,
@@ -46112,6 +46112,326 @@
           ]
         },
         {
+          "fpId": "FP-1-C029R079",
+          "id": "FP-1-C029R079",
+          "shortId": "C029R079",
+          "floor": 1,
+          "coordinates": [
+            -57,
+            -13
+          ],
+          "x": -57,
+          "y": -13,
+          "col": 29,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 13,
+          "nearestBeaconM": 1.507,
+          "strongestRssi": -62.5,
+          "coveringBeacons": [
+            "BK-Q-F1-011",
+            "BK-Q-F1-030",
+            "BK-01-014",
+            "BK-01-002",
+            "BK-01-008"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C030R079",
+          "id": "FP-1-C030R079",
+          "shortId": "C030R079",
+          "floor": 1,
+          "coordinates": [
+            -56,
+            -13
+          ],
+          "x": -56,
+          "y": -13,
+          "col": 30,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 13,
+          "nearestBeaconM": 1.89,
+          "strongestRssi": -64.6,
+          "coveringBeacons": [
+            "BK-Q-F1-011",
+            "BK-Q-F1-030",
+            "BK-01-014",
+            "BK-01-008",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C031R079",
+          "id": "FP-1-C031R079",
+          "shortId": "C031R079",
+          "floor": 1,
+          "coordinates": [
+            -55,
+            -13
+          ],
+          "x": -55,
+          "y": -13,
+          "col": 31,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 13,
+          "nearestBeaconM": 2.622,
+          "strongestRssi": -68.3,
+          "coveringBeacons": [
+            "BK-Q-F1-011",
+            "BK-01-008",
+            "BK-Q-F1-030",
+            "BK-01-014",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C032R079",
+          "id": "FP-1-C032R079",
+          "shortId": "C032R079",
+          "floor": 1,
+          "coordinates": [
+            -54,
+            -13
+          ],
+          "x": -54,
+          "y": -13,
+          "col": 32,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 14,
+          "nearestBeaconM": 3.303,
+          "strongestRssi": -71.3,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-Q-F1-030",
+            "BK-01-014",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C033R079",
+          "id": "FP-1-C033R079",
+          "shortId": "C033R079",
+          "floor": 1,
+          "coordinates": [
+            -53,
+            -13
+          ],
+          "x": -53,
+          "y": -13,
+          "col": 33,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 13,
+          "nearestBeaconM": 2.476,
+          "strongestRssi": -67.6,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-Q-F1-030",
+            "BK-01-014"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C034R079",
+          "id": "FP-1-C034R079",
+          "shortId": "C034R079",
+          "floor": 1,
+          "coordinates": [
+            -52,
+            -13
+          ],
+          "x": -52,
+          "y": -13,
+          "col": 34,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 13,
+          "nearestBeaconM": 1.831,
+          "strongestRssi": -64.3,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C035R079",
+          "id": "FP-1-C035R079",
+          "shortId": "C035R079",
+          "floor": 1,
+          "coordinates": [
+            -51,
+            -13
+          ],
+          "x": -51,
+          "y": -13,
+          "col": 35,
+          "row": 79,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 12,
+          "nearestBeaconM": 1.604,
+          "strongestRssi": -63.0,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-009",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
           "fpId": "FP-1-C036R079-J",
           "id": "FP-1-C036R079-J",
           "shortId": "C036R079-J",
@@ -47406,6 +47726,52 @@
           ]
         },
         {
+          "fpId": "FP-1-C031R080",
+          "id": "FP-1-C031R080",
+          "shortId": "C031R080",
+          "floor": 1,
+          "coordinates": [
+            -55,
+            -12
+          ],
+          "x": -55,
+          "y": -12,
+          "col": 31,
+          "row": 80,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 14,
+          "nearestBeaconM": 3.297,
+          "strongestRssi": -71.2,
+          "coveringBeacons": [
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-01-008",
+            "BK-Q-F1-030",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
           "fpId": "FP-1-C032R080",
           "id": "FP-1-C032R080",
           "shortId": "C032R080",
@@ -47452,6 +47818,51 @@
           ]
         },
         {
+          "fpId": "FP-1-C033R080",
+          "id": "FP-1-C033R080",
+          "shortId": "C033R080",
+          "floor": 1,
+          "coordinates": [
+            -53,
+            -12
+          ],
+          "x": -53,
+          "y": -12,
+          "col": 33,
+          "row": 80,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 13,
+          "nearestBeaconM": 3.214,
+          "strongestRssi": -70.9,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
           "fpId": "FP-1-C034R080",
           "id": "FP-1-C034R080",
           "shortId": "C034R080",
@@ -47485,6 +47896,52 @@
           "strongestRssi": -68.9,
           "coveringBeacons": [
             "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C035R080",
+          "id": "FP-1-C035R080",
+          "shortId": "C035R080",
+          "floor": 1,
+          "coordinates": [
+            -51,
+            -12
+          ],
+          "x": -51,
+          "y": -12,
+          "col": 35,
+          "row": 80,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 11,
+          "nearestBeaconM": 2.433,
+          "strongestRssi": -68.2,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-01-009",
             "BK-Q-F1-011",
             "BK-01-014",
             "BK-Q-F1-030"
@@ -48452,6 +48909,233 @@
             "BK-Q-F1-030",
             "BK-01-008",
             "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C031R081",
+          "id": "FP-1-C031R081",
+          "shortId": "C031R081",
+          "floor": 1,
+          "coordinates": [
+            -55,
+            -11
+          ],
+          "x": -55,
+          "y": -11,
+          "col": 31,
+          "row": 81,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 14,
+          "nearestBeaconM": 3.821,
+          "strongestRssi": -73.2,
+          "coveringBeacons": [
+            "BK-01-014",
+            "BK-Q-F1-011",
+            "BK-01-008",
+            "BK-Q-F1-030",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C032R081",
+          "id": "FP-1-C032R081",
+          "shortId": "C032R081",
+          "floor": 1,
+          "coordinates": [
+            -54,
+            -11
+          ],
+          "x": -54,
+          "y": -11,
+          "col": 32,
+          "row": 81,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 5,
+          "visible15m": 13,
+          "nearestBeaconM": 4.436,
+          "strongestRssi": -75.8,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030",
+            "BK-01-002"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C033R081",
+          "id": "FP-1-C033R081",
+          "shortId": "C033R081",
+          "floor": 1,
+          "coordinates": [
+            -53,
+            -11
+          ],
+          "x": -53,
+          "y": -11,
+          "col": 33,
+          "row": 81,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 12,
+          "nearestBeaconM": 3.473,
+          "strongestRssi": -74.1,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C034R081",
+          "id": "FP-1-C034R081",
+          "shortId": "C034R081",
+          "floor": 1,
+          "coordinates": [
+            -52,
+            -11
+          ],
+          "x": -52,
+          "y": -11,
+          "col": 34,
+          "row": 81,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 11,
+          "nearestBeaconM": 2.537,
+          "strongestRssi": -72.8,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-014",
+            "BK-Q-F1-030"
+          ],
+          "collectableWithSim": true,
+          "simAdded": false,
+          "simAddedBy": [],
+          "routeTags": [
+            "R1"
+          ]
+        },
+        {
+          "fpId": "FP-1-C035R081",
+          "id": "FP-1-C035R081",
+          "shortId": "C035R081",
+          "floor": 1,
+          "coordinates": [
+            -51,
+            -11
+          ],
+          "x": -51,
+          "y": -11,
+          "col": 35,
+          "row": 81,
+          "regionType": "normal",
+          "priority": 4,
+          "source": "area_1m",
+          "tier": 2,
+          "isBase2m": true,
+          "nearNodeId": null,
+          "nearNodeType": null,
+          "triggers": [],
+          "collectable": true,
+          "collectablePlan10m": true,
+          "collectableGeo15m": true,
+          "criteria": [
+            "plan10m85",
+            "geo15m"
+          ],
+          "visible10m": 4,
+          "visible15m": 11,
+          "nearestBeaconM": 1.679,
+          "strongestRssi": -72.4,
+          "coveringBeacons": [
+            "BK-01-008",
+            "BK-Q-F1-011",
+            "BK-01-009",
+            "BK-01-014"
           ],
           "collectableWithSim": true,
           "simAdded": false,

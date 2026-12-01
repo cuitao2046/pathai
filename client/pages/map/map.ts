@@ -3282,6 +3282,8 @@ Page({
         fallbackReason: estimate.fallbackReason,
         observedAt: estimate.observedAt, quality: estimate.quality, confidence: estimate.confidence,
         visibleBeaconCount: meta?.visibleBeaconCount, requestMs: meta?.requestMs,
+        // T8/T9 始终记录每次定位时的地图系朝向，供回放按时间就近取值。
+        headingDeg: this.headingDeg ?? null,
       });
     }
     if (meta) {
@@ -3613,7 +3615,7 @@ Page({
     if (!recorder || !this.data.fieldSessionReady || this.data.fieldSaving ||
       (this.sessionEnded && !this.data.fieldSystemArrived)) return;
     const count = recorder.count;
-    recorder.mark();
+    recorder.mark(this.headingDeg);
     if (recorder.count === count) return;
     vibrateShort();
     this.updateFieldCheckpoint();

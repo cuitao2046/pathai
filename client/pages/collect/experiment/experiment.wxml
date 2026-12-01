@@ -28,7 +28,7 @@
           <picker mode="selector" range="{{methodLabels}}" value="{{methodIndex}}" bindchange="onMethod">
             <view class="select">{{methodLabels[methodIndex]}} ▾</view>
           </picker>
-          <view class="muted">{{nextMethod ? '本轮指定方法 ' + nextMethod : '当日 9 轮已完成'}}</view>
+          <view class="muted">{{nextMethod ? '本轮指定方法 ' + nextMethodLabel : '当日 9 轮已完成'}}</view>
         </block>
         <view class="row"><text>{{progressText}}</text><text>待补传 {{pending}}</text></view>
         <view wx:if="{{taskIndex === 1 && !trial && makeup.length}}" class="muted">当前清单待补采 {{makeup.length}} 点。</view>
@@ -36,7 +36,7 @@
         <button wx:if="{{taskIndex >= 3}}" class="primary" disabled="{{busy || needsRetry || !points.length}}" bindtap="onStart">开始路线</button>
       </view>
       <view wx:if="{{taskIndex < 3}}" class="panel point-map-panel">
-        <view class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text><text wx:if="{{taskIndex === 1}}" class="muted">灰点门洞参照待确认</text></view>
+        <view class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text><text wx:if="{{taskIndex === 1}}" class="muted">灰点：覆盖不足/参照待确认</text></view>
         <view class="point-map-wrap">
           <canvas type="2d" id="experimentPointMap" class="point-map"
             catchtouchstart="onMapTouchStart" catchtouchmove="onMapTouchMove"
@@ -59,7 +59,7 @@
         <view wx:if="{{selectedPlacementIssue}}" class="muted">现场提示：{{selectedPlacementIssue}}</view>
         <view wx:for="{{selectedWalls}}" wx:for-index="wallIndex" wx:key="label" class="row point-wall">
           <text class="{{wallIndex === 0 ? 'wall-a' : 'wall-b'}}">{{wallIndex === 0 ? 'A' : 'B'}} · {{item.label}}</text>
-          <text>{{item.distanceM}} m</text>
+          <text>{{item.distanceM ? item.distanceM + ' m' : 'N/A'}}</text>
         </view>
         <view wx:if="{{!selectedWalls.length}}" class="muted">该点暂无测距参考墙</view>
         <view wx:if="{{directionProgress}}" class="muted" aria-live="polite">{{directionProgress}}</view>
@@ -221,7 +221,7 @@
         </picker>
         <view class="muted">T8 重放沿用该轮实际使用的冻结配置。</view>
         <input data-field="replayRun" value="{{form.replayRun}}" placeholder="{{lastRun || '已上传的 T8 路线编号'}}" bindinput="onInput" maxlength="128" />
-        <button class="secondary" disabled="{{demo || busy}}" bindtap="onReplay">重放 A/B/C</button>
+        <button class="secondary" disabled="{{demo || busy}}" bindtap="onReplay">重放 B/C/advanced</button>
         <text wx:if="{{replayText}}" class="result" selectable>{{replayText}}</text>
       </view>
       <view class="panel">

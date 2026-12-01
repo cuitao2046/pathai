@@ -18,6 +18,14 @@ from sqlalchemy import case
 from sqlalchemy.orm import Session
 
 from pathai_backend import auth, fingerprint_library
+from pathai_backend.advanced_localization import (
+    CALIBRATION_FILE_NAME,
+    AdvancedOptions,
+    estimate_advanced,
+    load_fingerprint_rows,
+    load_radio_calibration,
+    per_beacon_primitives,
+)
 from pathai_backend.config import Settings
 from pathai_backend.errors import ApiError
 from pathai_backend.location_solver import (
@@ -192,8 +200,20 @@ def estimate(
         config = frozen_config(db, body.experimentConfigId, published.map_version)
         params = frozen_location_params(config, body.experimentMethod)
 
+    # 实际参与解算的参数版本（P0-3 标定生效时由 advanced 链路覆盖）。
+    params_version = params.params_version
+
     # 指纹库优先：命中阈值（重叠/RMSE/置信度/与次优差距）由服务层判定；
     # 未启用开关时完全不触达指纹库，行为与旧版一致。
+    # 方向模式（默认关闭）：按客户端上报的地图系 heading 选最近扇区；
+    # 开关关闭或 heading 缺失时保持池化匹配，行为逐字节不变。
+    directional = settings.location_fp_directional_enabled
+    heading_deg = None
+    if body.imu is not None and body.imu.headingDeg is not None:
+        heading_deg = float(body.imu.headingDeg) % 360.0
+    fingerprint_orientation = (
+        fingerprint_library.sector_for_heading(heading_deg) if directional else None
+    )
     fp_match: fingerprint_library.FingerprintMatch | None = None
     estimate = None
     fallback_reason: str | None = None
@@ -207,6 +227,8 @@ def estimate(
                 floor_hint=body.floorHint,
                 frozen=config["C"] if config else None,
                 min_margin_db=settings.fingerprint_min_margin_db,
+                directional=directional,
+                heading_deg=heading_deg,
             )
         except Exception:  # 指纹库异常不得影响定位主链路：降级三点定位
             logger.exception("指纹库查询失败，降级为三点定位")
@@ -227,13 +249,85 @@ def estimate(
         floor_id = fp_match.floor_id
         used_beacon_count = fp_match.overlap
     else:
-        estimate = estimate_location(
-            pkg=published.pkg,
-            observations=[BeaconInput(beacon_id=b.beaconId, rssi=b.rssi) for b in body.beacons],
-            floor_hint=body.floorHint,
-            params=params,
-            robust_rssi=robust_rssi,
-        )
+        observations = [BeaconInput(beacon_id=b.beaconId, rssi=b.rssi) for b in body.beacons]
+        # 冻结实验的 advanced 臂：固定 P0-1+P0-2，使用冻结指纹库版本，保证可复现。
+        experiment_advanced = config is not None and body.experimentMethod == "advanced"
+        # 优化链路总开关（docs/37）：关闭时完全走既有解算，行为与旧版一致。
+        # 冻结实验的 B/C 臂保持配置指定的算法，不进入优化链路。
+        if experiment_advanced or (settings.location_advanced_enabled and config is None):
+            if experiment_advanced:
+                options = AdvancedOptions(
+                    p01_knn=True,
+                    p02_temporal=True,
+                    session_key=f"{user.subject_id}:{body.siteId}",
+                )
+                fingerprint_rows = load_fingerprint_rows(
+                    db,
+                    site_id=body.siteId,
+                    floor_id=body.floorHint,
+                    version=config["C"]["libraryVersion"],
+                    orientation=fingerprint_orientation,
+                )
+                radio_calibration = None
+            else:
+                options = AdvancedOptions.from_settings(
+                    settings, session_key=f"{user.subject_id}:{body.siteId}"
+                )
+                fingerprint_rows = None
+                radio_calibration = (
+                    load_radio_calibration(
+                        settings.calibration_grid_baseline_dir / CALIBRATION_FILE_NAME
+                    )
+                    if (
+                        settings.location_p03_calib_enabled
+                        or settings.location_per_beacon_calib_enabled
+                    )
+                    else None
+                )
+            advanced = estimate_advanced(
+                pkg=published.pkg,
+                observations=observations,
+                floor_hint=body.floorHint,
+                params=params,
+                robust_rssi=robust_rssi,
+                options=options,
+                db=db,
+                site_id=body.siteId,
+                fingerprint_rows=fingerprint_rows,
+                fingerprint_orientation=fingerprint_orientation,
+                timestamp_s=body.collectedAt.timestamp(),
+                radio_calibration=radio_calibration,
+            )
+            estimate = advanced.estimate
+            algorithm_version = advanced.algorithm_version
+            if advanced.params_version is not None:
+                params_version = advanced.params_version
+            # P0-1 未命中时给出与旧链路一致的三点解，并回带降级原因。
+            if advanced.fallback_reason is not None:
+                fallback_reason = advanced.fallback_reason
+        else:
+            # 逐信标标定（默认关闭）：开启后 B 臂（含 C 臂未命中回退）在解算前扣除
+            # 逐信标 bias，并按 σ 相对可靠度加权；关闭时与旧链路逐位一致。
+            # 冻结实验（config 非空）保持配置指定的算法，不随生产开关漂移。
+            per_bias = per_sigma = None
+            if config is None and settings.location_per_beacon_calib_enabled:
+                calibration = load_radio_calibration(
+                    settings.calibration_grid_baseline_dir / CALIBRATION_FILE_NAME
+                )
+                if calibration is not None:
+                    per_bias, per_sigma = per_beacon_primitives(published.pkg, calibration)
+                    if per_bias or per_sigma:
+                        params_version = f"{params_version}+pbcal"
+            estimate = estimate_location(
+                pkg=published.pkg,
+                observations=observations,
+                floor_hint=body.floorHint,
+                params=params,
+                robust_rssi=robust_rssi,
+                beacon_bias_db=per_bias,
+                beacon_sigma_db=per_sigma,
+            )
+            algorithm_version = ROBUST_RSSI_VERSION if robust_rssi else "location-0.3"
         position = (
             GeoPosition(x=estimate.x, y=estimate.y, floorId=estimate.floor_id)
             if estimate.x is not None and estimate.y is not None
@@ -242,7 +336,6 @@ def estimate(
         confidence = estimate.confidence
         quality = estimate.quality
         ignored_beacon_ids = list(estimate.ignored_beacon_ids)
-        algorithm_version = ROBUST_RSSI_VERSION if robust_rssi else "location-0.3"
         floor_id = estimate.floor_id
         used_beacon_count = estimate.used_beacon_count
 
@@ -276,7 +369,7 @@ def estimate(
         "location_estimate request_id=%s estimate_id=%s sequence=%s map_version=%s params_version=%s "
         "algorithm=%s quality=%s reason=%s floor_hint=%s floor=%s observation_age_s=%s "
         "submitted=%s used=%s excluded_counts=%s residual_m=%s residual_db=%s degraded_limit_m=%s fingerprint_fallback=%s",
-        request_id, estimate_id, body.sequence, published.map_version, params.params_version,
+        request_id, estimate_id, body.sequence, published.map_version, params_version,
         algorithm_version, quality, failure_reason, body.floorHint, floor_id,
         collected_age_s, len(body.beacons), used_beacon_count,
         estimate.excluded_counts if estimate is not None else None,
@@ -302,7 +395,7 @@ def estimate(
         if area is None
         else {"placeId": area.placeId, "name": area.name},
         algorithmVersion=algorithm_version,
-        paramsVersion=params.params_version,
+        paramsVersion=params_version,
         observedAt=body.collectedAt,
         ignoredBeaconIds=ignored_beacon_ids,
         positionSource="fingerprint" if fp_match is not None else "trilateration",

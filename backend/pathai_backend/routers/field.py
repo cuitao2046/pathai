@@ -19,6 +19,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from pathai_backend import calibration_service, fingerprint_library
+from pathai_backend.advanced_localization import (
+    CALIBRATION_FILE_NAME,
+    AdvancedOptions,
+    estimate_advanced,
+    load_fingerprint_rows,
+    load_radio_calibration,
+    per_beacon_primitives,
+)
 from pathai_backend.auth import get_current_user, get_db_session, get_settings
 from pathai_backend.config import Settings
 from pathai_backend.errors import ApiError
@@ -134,6 +142,8 @@ class Checkpoint(BaseModel):
     t: int = Field(gt=0)
     pointId: RecordId
     undo: bool = False
+    #: 打点瞬间的地图系朝向（0-360）；旧客户端不发送该字段 → None。
+    headingDeg: float | None = None
 
 
 class Segment(BaseModel):
@@ -150,7 +160,7 @@ class Segment(BaseModel):
     mapVersion: Version
     paramsVersion: Version
     deviceId: RecordId
-    method: Literal["A", "B", "C", "RAW"] = "RAW"
+    method: Literal["B", "C", "advanced", "RAW"] = "RAW"
     configId: RecordId | None = None
     status: Literal["complete", "suspect", "aborted"]
     reason: str = Field(default="", max_length=200)
@@ -184,7 +194,7 @@ class Segment(BaseModel):
                 raise ValueError("completed window is shorter than required or has too few samples")
         if self.task in ("NV", "UT") and (self.method == "RAW" or not self.configId or not self.planId):
             raise ValueError("navigation must use a frozen method and approved plan")
-        if self.task == "UT" and self.method not in ("B", "C"):
+        if self.task == "UT" and self.method not in ("B", "C", "advanced"):
             raise ValueError("uturn experiment only supports methods B and C")
         return self
 
@@ -251,7 +261,8 @@ def frozen_config(db: Session, config_id: str, map_version: str) -> dict:
 
 
 def frozen_location_params(config: dict, method: str) -> LocationParams:
-    profile = config["A" if method == "A" else "B"]
+    """B/C/advanced 三臂统一使用冻结的标定参数（B 组）。"""
+    profile = config["B"]
     return LocationParams(
         rssi_at_1m=profile["rssiAt1m"], path_loss_n=profile["pathLossN"],
         residual_reliable_m=profile["reliableM"], residual_degraded_m=profile["degradedM"],
@@ -451,9 +462,6 @@ def freeze(body: FreezeRequest, request: Request, db: Session = Depends(get_db_s
     settings = request.app.state.runtime_params.get()
     return _write(db, request, "config", body.configId, {
         "configId": body.configId, "mapVersion": body.mapVersion, "frozenAt": time.time_ns() // 1_000_000,
-        "A": {"rssiAt1m": base.location_rssi_at_1m, "pathLossN": base.location_path_loss_n,
-              "reliableM": base.location_residual_reliable_m, "degradedM": base.location_residual_degraded_m,
-              "paramsVersion": base.location_params_version},
         "B": {"rssiAt1m": fitted.rssi_at_1m, "pathLossN": fitted.path_loss_n,
               "reliableM": fitted.residual_reliable_m, "degradedM": fitted.residual_degraded_m,
               "paramsVersion": fitted.version},
@@ -463,6 +471,13 @@ def freeze(body: FreezeRequest, request: Request, db: Session = Depends(get_db_s
               "confidenceRmse": fingerprint_library.MATCH_CONFIDENCE_RMSE_DB,
               "minConfidence": fingerprint_library.MATCH_MIN_CONFIDENCE,
               "minMargin": base.fingerprint_min_margin_db},
+        # 指纹匹配模式随配置冻结：开启方向模式时 C 与 advanced 同口径切换。
+        "fingerprint": {"mode": "directional" if base.location_fp_directional_enabled
+                        else "pooled"},
+        # 逐信标 bias/σ 的模式随配置冻结：回放 advanced 臂按此决定是否叠加标定，
+        # 是否给 C 臂正式开启由 T6 静态误差对比（B vs B-cal）判定。
+        "perBeaconCalib": {"mode": "on" if base.location_per_beacon_calib_enabled
+                           else "off"},
         "arrivalRadiusM": settings.nav_arrival_radius_m,
         "turnPromptDistanceM": settings.nav_turn_prompt_distance_m,
     })
@@ -502,7 +517,7 @@ def upload_segment(body: Segment, request: Request, db: Session = Depends(get_db
             previous = mark
     if body.task in ("NV", "UT"):
         config = frozen_config(db, body.configId, body.mapVersion)
-        expected = config["A" if body.method == "A" else "B"]["paramsVersion"]
+        expected = config["B"]["paramsVersion"]
         if body.paramsVersion != expected:
             raise ApiError(422, "INVALID_FIELD_CONFIG", "导航记录与冻结参数版本不一致")
         sessions = [e.get("sessionId") for e in body.navigation if e.get("kind") == "session"]
@@ -650,6 +665,8 @@ def build_fingerprint_library(body: PublishSamplesRequest, request: Request, db:
                    for bid, values in sorted(vectors.items())]
         records.append({"fpId": key, "coordinates": coordinates, "floor": point["floorId"],
                         "collectedAt": _iso(row["startedAtEpoch"]), "paramsVersion": row["paramsVersion"],
+                        # T4 四向采集：每段一个朝向，入库后同时生成池化向量与扇区向量。
+                        "orientation": row["orientation"],
                         "beacons": beacons})
     content = json.dumps({"type": fingerprint_library.FP_EXPORT_TYPE, "schemaVersion": "1.3.0",
                           "mapVersion": body.mapVersion, "dataset": "field-T4",
@@ -687,9 +704,20 @@ def _suspend_ids(db: Session, config: dict, points: dict, radius_m: float,
         radius_m=radius_m)
 
 
-def _compare(db: Session, package, config: dict, samples, truth: dict | None,
-             timestamp: int, *, exclude_fp_ids: list[str] | None = None) -> dict:
-    """用同一段原始 RSSI 对 A/B/C 求定位结果与误差。"""
+def _compare(db: Session, request: Request, package, config: dict, samples, truth: dict | None,
+             timestamp: int, *, exclude_fp_ids: list[str] | None = None,
+             heading_deg: float | None = None) -> dict:
+    """用同一段原始 RSSI 对比 B / C / C-dir / C-oracle / advanced 五组定位结果。
+
+    - B：冻结配置的 B 参数（三点解算）；
+    - C：冻结指纹库池化命中，未命中回退 B；
+    - C-dir：按地图系 heading 选最近扇区匹配（heading 缺失时与 C 等价）；
+    - C-oracle：四扇区取最佳 RMSE 的离线上界，不参与方案排名；
+    - B-cal/C-cal：逐信标 bias/σ 注入三点解算的对比臂（标定文件不可用时不出该臂），
+      T6 静态误差对比据此判定是否给 C 臂正式开启该能力；
+    - advanced：实验臂固定 P0-1+P0-2（重放按检查点独立，P0-2 不改变结果），
+      逐信标标定按冻结配置 `perBeaconCalib.mode` 决定是否叠加。
+    """
     vectors = defaultdict(list)
     for sample in samples:
         vectors[sample["beacon"]].append(min(-20, max(-100, sample["rssi"])))
@@ -699,14 +727,65 @@ def _compare(db: Session, package, config: dict, samples, truth: dict | None,
         beaconId=obs.beacon_id, rssi=obs.rssi,
         observedAt=datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc))
         for obs in observations]
-    a, b = [estimate_location(pkg=package, observations=observations, floor_hint=None,
-                              params=frozen_location_params(config, method))
-            for method in ("A", "B")]
+    b = estimate_location(pkg=package, observations=observations, floor_hint=None,
+                          params=frozen_location_params(config, "B"))
+    # 逐信标标定对比臂：与开关状态无关，始终按当前标定文件计算，供 T6 决策使用。
+    calibration = load_radio_calibration(
+        request.app.state.settings.calibration_grid_baseline_dir / CALIBRATION_FILE_NAME)
+    per_bias: dict[str, float] = {}
+    per_sigma: dict[str, float] = {}
+    b_cal = None
+    if calibration is not None:
+        per_bias, per_sigma = per_beacon_primitives(package, calibration)
+        if per_bias or per_sigma:
+            b_cal = estimate_location(
+                pkg=package, observations=observations, floor_hint=None,
+                params=frozen_location_params(config, "B"),
+                beacon_bias_db=per_bias or None, beacon_sigma_db=per_sigma or None)
+    per_beacon_mode = str((config.get("perBeaconCalib") or {}).get("mode") or "off")
+    suspended = set(exclude_fp_ids) if exclude_fp_ids else None
     hit, reason, diagnostics = fingerprint_library.query_with_diagnostics(
-        db, pkg=package, beacons=matches, frozen=config["C"],
-        exclude_fp_ids=set(exclude_fp_ids) if exclude_fp_ids else None)
+        db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended)
+    dir_hit = dir_reason = dir_diagnostics = None
+    if heading_deg is not None:
+        dir_hit, dir_reason, dir_diagnostics = fingerprint_library.query_with_diagnostics(
+            db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended,
+            directional=True, heading_deg=heading_deg)
+        oracle_hit, oracle_reason, oracle_diagnostics, oracle_sector = (
+            fingerprint_library.query_oracle(
+                db, pkg=package, beacons=matches, frozen=config["C"],
+                exclude_fp_ids=suspended))
+
+    floor_hint = (
+        str(truth["floorId"]) if truth and truth.get("floorId") is not None else None
+    )
+    # 与 C 臂同口径：重放时排除测试点附近的指纹点，避免各臂评估不公平。
+    # advanced 的指纹部分按冻结配置记录的模式取向量（启用方向模式时同步切换）。
+    fingerprint_mode = str((config.get("fingerprint") or {}).get("mode") or "pooled")
+    fingerprint_rows = [
+        row for row in load_fingerprint_rows(
+            db, site_id=SITE, floor_id=floor_hint, version=config["C"]["libraryVersion"],
+            orientation=(fingerprint_library.sector_for_heading(heading_deg)
+                         if fingerprint_mode == "directional" else None),
+        )
+        if suspended is None or row.fp_id not in suspended
+    ]
+    advanced = estimate_advanced(
+        pkg=package,
+        observations=observations,
+        floor_hint=floor_hint,
+        params=frozen_location_params(config, "B"),
+        # 检查点独立重放，不跨点携带时序状态；实验臂定义与在线 advanced 一致。
+        options=AdvancedOptions(p01_knn=True, p02_temporal=False,
+                                per_beacon_calib=per_beacon_mode == "on"),
+        db=db,
+        site_id=SITE,
+        fingerprint_rows=fingerprint_rows,
+        radio_calibration=calibration if per_beacon_mode == "on" else None,
+    )
+
     comparison = {}
-    for method, estimate in (("A", a), ("B", b), ("C", hit or b)):
+    for method, estimate in (("B", b), ("C", hit or b), ("advanced", advanced.estimate)):
         comparison[method] = {
             "x": estimate.x, "y": estimate.y, "floorId": estimate.floor_id,
             "errorM": _error_m(estimate, truth),
@@ -720,12 +799,76 @@ def _compare(db: Session, package, config: dict, samples, truth: dict | None,
                        "marginDb": _finite(hit.margin_db), "confidence": hit.confidence})
     else:
         result["diagnostics"] = diagnostics.as_dict()
+    if heading_deg is not None:
+        comparison["C-dir"] = _direction_arm(b, dir_hit, dir_reason, dir_diagnostics, truth)
+        comparison["C-oracle"] = _direction_arm(b, oracle_hit, oracle_reason,
+                                                oracle_diagnostics, truth)
+        comparison["C-oracle"]["oracleSector"] = oracle_sector
+    if b_cal is not None:
+        # 标定臂与 B 同口径，只是注入逐信标 bias/σ；C-cal 命中指纹时与 C 相同。
+        comparison["B-cal"] = {
+            "x": b_cal.x, "y": b_cal.y, "floorId": b_cal.floor_id,
+            "errorM": _error_m(b_cal, truth),
+            "floorCorrect": (None if truth is None or b_cal.x is None or b_cal.y is None
+                             else b_cal.floor_id == truth["floorId"]),
+            "source": "trilateration",
+            "calibratedBeacons": len(set(per_bias) | set(per_sigma)),
+        }
+        comparison["C-cal"] = _direction_arm(b_cal, hit, reason, diagnostics, truth)
+        comparison["C-cal"]["calibratedBeacons"] = len(set(per_bias) | set(per_sigma))
+    comparison["advanced"].update({
+        "source": "fingerprint" if advanced.fingerprint is not None else "trilateration",
+        "fallbackReason": advanced.fallback_reason,
+        "fingerprintMode": fingerprint_mode,
+        "options": {
+            "p01Knn": True,
+            "p02Temporal": False,
+            "p03Calib": False,
+            "p1FixedZ": False,
+            "perBeaconCalib": per_beacon_mode == "on",
+        },
+    })
     return comparison
+
+
+def _direction_arm(base, hit, reason: str | None, diagnostics, truth: dict | None) -> dict:
+    """方向模式评估臂：命中用指纹坐标，未命中回退 B（与 C 臂同口径）。"""
+    estimate = hit or base
+    item = {
+        "x": estimate.x, "y": estimate.y, "floorId": estimate.floor_id,
+        "errorM": _error_m(estimate, truth),
+        "floorCorrect": (None if truth is None or estimate.x is None or estimate.y is None
+                         else estimate.floor_id == truth["floorId"]),
+        "source": "fingerprint" if hit else "trilateration",
+        "fallbackReason": reason,
+    }
+    if hit is not None:
+        item.update({"rmseDb": hit.rmse_db, "overlap": hit.overlap,
+                     "marginDb": _finite(hit.margin_db), "confidence": hit.confidence})
+    else:
+        item["diagnostics"] = diagnostics.as_dict() if diagnostics is not None else None
+    return item
+
+
+
+def _heading_near(run: dict, timestamp: int, window_ms: int = 2500) -> float | None:
+    """按时间就近取导航事件里的地图系 heading（T8/T9 回放）；无记录返回 None。"""
+    best: tuple[int, float] | None = None
+    for event in run.get("navigation") or []:
+        heading = event.get("headingDeg")
+        if isinstance(heading, bool) or not isinstance(heading, (int, float)):
+            continue
+        delta = abs(int(event.get("t", 0)) - timestamp)
+        if delta > window_ms:
+            continue
+        if best is None or delta < best[0]:
+            best = (delta, float(heading) % 360.0)
+    return None if best is None else best[1]
 
 
 def _replay_static(db: Session, request: Request, body: ReplayRequest,
                    segments: list[dict]) -> dict:
-    """T6 静态对比：每个 (点位, 朝向) 取最新完整段，按整段中位数对 A/B/C 求误差。"""
+    """T6 静态对比：每个 (点位, 朝向) 取最新完整段，按整段中位数对 B/C/advanced 求误差。"""
     run = next(row for row in segments if row["task"] == "ST" and row["status"] != "aborted")
     package = request.app.state.map_repository.get(SITE, run["mapVersion"])
     if not package:
@@ -752,8 +895,9 @@ def _replay_static(db: Session, request: Request, body: ReplayRequest,
         checkpoints.append({
             "pointId": point_id, "orientation": orientation, "segmentId": row["segmentId"],
             "t": row["startedAtEpoch"], "timeSource": "segment",
-            "methods": _compare(db, package.pkg, config, row["rssi"], points.get(point_id),
-                                row["startedAtEpoch"], exclude_fp_ids=suspend_ids),
+            "methods": _compare(db, request, package.pkg, config, row["rssi"], points.get(point_id),
+                                row["startedAtEpoch"], exclude_fp_ids=suspend_ids,
+                                heading_deg=fingerprint_library.ORIENTATION_DEGREES.get(orientation)),
         })
     covered = {item["pointId"] for item in checkpoints}
     return {"runId": body.runId, "task": "ST", "configId": config_id, "trial": plan is None,
@@ -763,7 +907,7 @@ def _replay_static(db: Session, request: Request, body: ReplayRequest,
 
 
 def _replay_run(db: Session, request: Request, body: ReplayRequest) -> dict:
-    """Compare A/B/C on the same raw window around each checkpoint."""
+    """Compare B/C/advanced on the same raw window around each checkpoint."""
     segments = [row for row in _rows(db, "segment") if row["runId"] == body.runId]
     if not segments or all(row["status"] == "aborted" for row in segments):
         raise ApiError(404, "FIELD_RUN_NOT_FOUND", "找不到已上传的可重放路线")
@@ -782,26 +926,30 @@ def _replay_run(db: Session, request: Request, body: ReplayRequest) -> dict:
     config = frozen_config(db, config_id, run["mapVersion"])
     plan = require_plan(db, run["planId"], run["task"], run["mapVersion"]) if run["planId"] else None
     points = {p["pointId"]: p for p in plan["points"]} if plan else {}
-    marks = {}
+    marks: dict[str, tuple[int, str, float | None]] = {}
     for event in run["checkpoints"]:
         if event["undo"]:
             marks.pop(event["pointId"], None)
         else:
-            marks[event["pointId"]] = (event["t"], "operator")
+            marks[event["pointId"]] = (event["t"], "operator", event.get("headingDeg"))
     for row in _rows(db, "note"):
         if (row["runId"] == body.runId and row["pointId"] and row.get("isArrival")
                 and (plan is None or row["pointId"] in points)
                 and run["startedAtEpoch"] <= row["t"] <= run["endedAtEpoch"]):
-            marks[row["pointId"]] = (row["t"], "observer")
+            marks[row["pointId"]] = (row["t"], "observer", None)
     suspend_ids = _suspend_ids(db, config, points, body.suspendRadiusM, run["task"])
     result = []
-    for point_id, (timestamp, reference) in marks.items():
+    for point_id, (timestamp, reference, heading) in marks.items():
         samples = [sample for sample in run["rssi"]
                    if abs(sample["t"] - timestamp) <= 1000]
+        # T8/T9 打点朝向：优先用检查点自带的 heading，旧记录退化为按时间就近取估计事件。
+        if heading is None:
+            heading = _heading_near(run, timestamp)
         result.append({
             "pointId": point_id, "t": timestamp, "timeSource": reference,
-            "methods": _compare(db, package.pkg, config, samples, points.get(point_id),
-                                timestamp, exclude_fp_ids=suspend_ids),
+            "headingDeg": heading,
+            "methods": _compare(db, request, package.pkg, config, samples, points.get(point_id),
+                                timestamp, exclude_fp_ids=suspend_ids, heading_deg=heading),
         })
     return {"runId": body.runId, "task": run["task"], "configId": config_id,
             "trial": plan is None, "suspendRadiusM": body.suspendRadiusM,

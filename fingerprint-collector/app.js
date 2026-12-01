@@ -18,7 +18,7 @@ App({
     // 采集会话（持久化于 utils/fpstore.saveSession）
     session: {
       operator: '',
-      dataset: 'route', // 'route' (路线网格647点) | 'full' (全楼网格1434点)
+      dataset: 'route', // 'route' (路线网格280点) | 'full' (全楼网格2133点)
       venueId: fpGrid.venueId,
       venueName: fpGrid.venueName,
       beaconUuid: 'B9407F30-F5F8-466E-AFF9-25556B57FE6D',

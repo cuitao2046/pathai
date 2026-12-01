@@ -36,7 +36,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from shapely.geometry import LineString, Point, shape
+from shapely.geometry import LineString, Point, box, shape
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -55,6 +55,8 @@ INTERSECTION_RADIUS_M = 1.0
 DOOR_RADIUS_M = 1.0
 RISK_RADIUS_M = 3.0
 WALL_CLEARANCE_M = 0.3  # 仅用于统计贴墙比例；按用户拍板不做换点
+# 整格 1m 细分区域（楼层 → x0, y0, x1, y1）：楼梯周边走廊，用户要求不留空白。
+FULL_1M_AREAS = {1: [(-62.0, -22.0, -50.0, -10.0)]}
 LARGE_SPACING_M = 3.0
 LARGE_AREA_MIN_M2 = 30.0
 
@@ -211,6 +213,25 @@ def _cells_near(anchor, radius, walk, origin):
             if cell.intersection(walk).is_empty:
                 continue
             out.add((i, j))
+    return out
+
+
+def _cells_in_areas(areas, walk, origin):
+    """指定矩形区域内全部 2m 格（无论是否靠近触发点），用于整格 1m 细分。"""
+    out = set()
+    for (x0, y0, x1, y1) in areas:
+        area = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        ox, oy = origin
+        i0 = math.floor((area.bounds[0] - ox) / 2) - 1
+        i1 = math.ceil((area.bounds[2] - ox) / 2) + 1
+        j0 = math.floor((area.bounds[1] - oy) / 2) - 1
+        j1 = math.ceil((area.bounds[3] - oy) / 2) + 1
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                cell = _cell_poly(origin, i, j)
+                if cell.intersection(area).is_empty or cell.intersection(walk).is_empty:
+                    continue
+                out.add((i, j))
     return out
 
 
@@ -498,6 +519,21 @@ def build_floor_grid(geo_floor, floor_no, origin, beacons, route_corridors, sim_
                     "triggers": [{"id": t["node_id"], "type": t["node_type"],
                                   "kind": t["kind"]}],
                 })
+
+    # ---- B2. 指定区域整格 1m 细分（用户 2026-11-29：楼梯周边走廊不留空白）----
+    areas = FULL_1M_AREAS.get(int(floor_no), [])
+    for (i, j) in _cells_in_areas(areas, walk, origin):
+        for (x, y) in _split_points(origin, i, j, walk):
+            # 只保留落在区域内的点，避免把区域外的格子一起细分。
+            if not any(min(x0, x1) <= x <= max(x0, x1) and min(y0, y1) <= y <= max(y0, y1)
+                       for (x0, y0, x1, y1) in areas):
+                continue
+            u, v = _snap(origin, x, y)
+            cands.append({
+                "x": x, "y": y, "u": u, "v": v,
+                "region": "normal", "priority": 4, "source": "area_1m", "tier": 2,
+                "triggers": [],
+            })
 
     # ---- C. 格位键去重（不做贴墙换点，按用户拍板保留原格位）----
     kept = {}

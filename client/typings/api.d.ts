@@ -401,7 +401,7 @@ export interface ImuPayload {
 
 export interface LocationEstimateRequest {
   experimentConfigId?: string;
-  experimentMethod?: 'A' | 'B' | 'C';
+  experimentMethod?: 'B' | 'C' | 'advanced';
   siteId: string;
   mapVersion: string;
   /** 按 (subject, site) 全局单调递增，服务端拒收 <。 */
@@ -618,7 +618,7 @@ export interface CreateSessionRequest {
   /** 缺省按最安全的 blind 模式（跨层强制电梯）。 */
   userMode?: UserMode;
   locale?: string;
-  experiment?: { configId: string; runId: string; planId: string; method: 'A' | 'B' | 'C' };
+  experiment?: { configId: string; runId: string; planId: string; method: 'B' | 'C' | 'advanced' };
 }
 
 export interface CreateSessionResponse {

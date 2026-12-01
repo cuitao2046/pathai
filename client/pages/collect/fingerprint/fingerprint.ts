@@ -562,8 +562,10 @@ Page({
         shortId: p.shortId,
         coordText: `${p.x.toFixed(1)}, ${p.y.toFixed(1)}`,
         gridText: `列 ${p.col} / 行 ${p.row}`,
-        wallReferences: (fieldPoint?.references ?? []).map((ref) =>
-          `${ref.direction} · ${ref.id} · ${ref.distanceM.toFixed(2)} m`),
+        wallReferences: (['X', 'Y'] as const).map((axis) => {
+          const ref = fieldPoint?.references.find((item) => item.direction.endsWith(axis));
+          return ref ? `${ref.direction} · ${ref.id} · ${ref.distanceM.toFixed(2)} m` : 'N/A';
+        }),
         placementIssue: fieldPoint?.placementIssue ?? '',
         recordCount: this.recordCounts!.get(p.fpId) ?? 0,
       },

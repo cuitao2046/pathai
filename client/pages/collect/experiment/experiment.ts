@@ -5,7 +5,7 @@ import type { BeaconSourceLike } from '../../../core/ble/beacon-source';
 import type { BeaconSample } from '../../../core/ble/scan-window';
 import { cachedRuntimeParams, clearRuntimeParams } from '../../../core/config/runtime-config';
 import { clearOverlayCache } from '../../../core/collection/grid-overlay';
-import { CollectMapView } from '../../../core/collection/collect-map-view';
+import { CollectMapView, type MapViewState } from '../../../core/collection/collect-map-view';
 import { FP_POINT_COLORS } from '../../../core/collection/fingerprint-visibility';
 import { pickPointOnScreen } from '../../../core/collection/hit-test';
 import { drawReferenceWalls } from '../../../core/collection/reference-walls';
@@ -39,11 +39,16 @@ const ACTIONS = ['installed', 'checked', 'issue', 'removed'] as const;
 const ACTION_LABELS = ['贴装', '复核', '异常', '拆除'];
 const RATINGS = ['on_time', 'early', 'late', 'missed'] as const;
 const RATING_LABELS = ['及时', '提前', '滞后', '漏报'];
-const METHODS = ['A', 'B', 'C'] as const;
-/** T9 只对比 B/C（不做 A 默认参数）；每轮按完成次数交替，保证两组 ≥30 轮。 */
-const UT_METHODS = ['B', 'C'] as const;
+const METHODS = ['B', 'C', 'advanced'] as const;
+/** T9 同样对比 B/C/advanced；每轮按完成次数交替，保证每组 ≥30 轮。 */
+const UT_METHODS = ['B', 'C', 'advanced'] as const;
 const METHOD_LABELS: Record<FieldMethod, string> = {
-  A: 'A · 默认参数三点定位', B: 'B · 标定参数三点定位', C: 'C · 指纹增强，未命中回退 B',
+  B: 'B · 标定参数三点定位', C: 'C · 指纹增强，未命中回退 B',
+  advanced: 'advanced · 指纹融合 + 时序滤波',
+};
+/** 重放对比组：B/C/advanced 三组；重放按检查点独立，不含时序状态。 */
+const REPLAY_METHOD_LABELS: Record<string, string> = {
+  B: 'B · 标定参数三点定位', C: 'C · 指纹增强', advanced: 'advanced · 指纹融合',
 };
 const NAV_DAYS = ['2026-12-26', '2026-12-27', '2027-01-09'];
 /** 现场网格按点号索引：正式清单点不携带网格口径字段，地图样式与提示需回查。 */
@@ -67,12 +72,18 @@ interface MeasurementWall {
 }
 
 function measurementWalls(point: Candidate): MeasurementWall[] {
-  return point.measurementWalls ?? (point.references ?? []).map((wall) => ({
-    id: wall.label.split(' ')[0], label: wall.label, distanceM: wall.baseDistance,
-    hit: wall.routeOriginY === undefined
-      ? { hitX: wall.axis === 'X' ? wall.coordinate : point.x, hitY: wall.axis === 'Y' ? wall.coordinate : point.y }
-      : undefined,
-  }));
+  if (point.measurementWalls) return point.measurementWalls;
+  // 固定 A(X) / B(Y) 两栏：缺参照的轴显示 N/A，定位方案由现场决定。
+  return (['X', 'Y'] as const).map((axis) => {
+    const wall = point.references?.find((ref) => ref.axis === axis);
+    if (!wall) return { id: 'N/A', label: '参考墙面 N/A', distanceM: 0 };
+    return {
+      id: wall.label.split(' ')[0], label: wall.label, distanceM: wall.baseDistance,
+      hit: wall.routeOriginY === undefined
+        ? { hitX: axis === 'X' ? wall.coordinate : point.x, hitY: axis === 'Y' ? wall.coordinate : point.y }
+        : undefined,
+    };
+  });
 }
 
 function publishedMeasurementWalls(point: SurveyPoint): MeasurementWall[] {
@@ -190,7 +201,7 @@ Page({
     surveyDisplay: { base: '', baseDistances: '', offset: '', preview: '', version: '', history: [] as string[], canSave: false },
     configs: [] as FrozenFieldConfig[], configLabels: [] as string[], configIndex: 0,
     methodLabels: METHODS.map((method) => METHOD_LABELS[method]),
-    methodIndex: 0, nextMethod: '',
+    methodIndex: 0, nextMethod: '', nextMethodLabel: '',
     replayText: '',
     makeup: [] as string[],
     fpBuildHint: '',
@@ -226,6 +237,8 @@ Page({
   remoteProgress: [] as SegmentSummary[],
   readings: null as Map<string, { rssi: number; t: number }> | null,
   pointMap: null as CollectMapView | null,
+  /** 采集时点任务地图会销毁，保存视图用于返回后保持选点时的缩放/位置。 */
+  pointMapView: null as MapViewState | null,
   surveyMap: null as CollectMapView | null,
   inspectionMap: null as CollectMapView | null,
   /** 巡检 tab 扫到的信标（beaconId → 最近 RSSI/时刻），驱动地图模式雷达波纹。 */
@@ -346,7 +359,7 @@ Page({
   },
 
   task(): FieldTask { return TASKS[this.data.taskIndex]; },
-  /** 当前任务可选方法：T9 只用 B/C，其余任务为 A/B/C。 */
+  /** 当前任务可选方法：T9 与其他任务均为 B/C/advanced。 */
   methods(): readonly FieldMethod[] { return this.task() === 'UT' ? UT_METHODS : METHODS; },
   matchingPlans(): FieldPlan[] {
     return this.data.plans.filter((p) => p.task === this.task() && p.mapVersion === this.mapVersion);
@@ -359,6 +372,7 @@ Page({
     const show = !this.disposed && this.data.allowed && this.data.tab === 0
       && this.data.phase === 'idle' && this.data.taskIndex < 3;
     if (!show) {
+      this.pointMapView = this.pointMap?.viewState() ?? this.pointMapView;
       this.pointMap?.destroy();
       this.pointMap = null;
       return;
@@ -376,6 +390,7 @@ Page({
           this.setData({ mapFloors: map.floorList, mapFloor: map.floorId });
           const initial = this.data.points[0]?.floorId;
           if (initial) map.setFloor(initial);
+          if (this.pointMapView) map.restoreView(this.pointMapView);
         },
         onTap: (_world, screen) => this.onPointMapTap(screen),
         onLongPress: () => {},
@@ -588,12 +603,13 @@ Page({
     for (const point of points) {
       const { sx, sy } = vp.toScreen(point.x, point.y);
       const active = point === selected;
-      const review = FIELD_GRID_BY_ID.get(point.pointId)?.referenceReview === true;
+      const gridPoint = FIELD_GRID_BY_ID.get(point.pointId);
+      const muted = gridPoint?.referenceReview === true || gridPoint?.collectable === false;
       ctx.beginPath();
       ctx.arc(sx, sy, active ? 8 : 5, 0, 2 * Math.PI);
       ctx.fillStyle = active ? '#2563eb' :
         this.completedMapPoints?.has(point.pointId) ? '#15803d' :
-          review ? FP_POINT_COLORS.unavailable : '#ffffff';
+          muted ? FP_POINT_COLORS.unavailable : '#ffffff';
       ctx.fill();
       ctx.strokeStyle = active ? '#ffffff' : '#2563eb';
       ctx.lineWidth = 2;
@@ -617,11 +633,12 @@ Page({
     for (const point of points) {
       const { sx, sy } = vp.toScreen(point.x, point.y);
       const active = point === selected;
-      const review = FIELD_GRID_BY_ID.get(point.pointId)?.referenceReview === true;
+      const gridPoint = FIELD_GRID_BY_ID.get(point.pointId);
+      const muted = gridPoint?.referenceReview === true || gridPoint?.collectable === false;
       ctx.beginPath();
       ctx.arc(sx, sy, active ? 8 : 5, 0, 2 * Math.PI);
       ctx.fillStyle = active ? '#2563eb' :
-        point.collectable === false || review ? FP_POINT_COLORS.unavailable : '#ffffff';
+        point.collectable === false || muted ? FP_POINT_COLORS.unavailable : '#ffffff';
       ctx.fill();
       ctx.strokeStyle = active ? '#ffffff' : '#2563eb';
       ctx.lineWidth = 2;
@@ -689,12 +706,15 @@ Page({
     this.pointMap?.requestDraw();
     if (task === 'NV') {
       const nextMethod = rotatedFieldMethod(Math.max(0, NAV_DAYS.indexOf(this.data.day)), done);
-      this.setData({ nextMethod: nextMethod ?? '', methodIndex: nextMethod ? METHODS.indexOf(nextMethod) : 0,
+      this.setData({ nextMethod: nextMethod ?? '',
+        nextMethodLabel: nextMethod ? METHOD_LABELS[nextMethod] : '',
+        methodIndex: nextMethod ? METHODS.indexOf(nextMethod) : 0,
         methodLabels: METHODS.map((method) => METHOD_LABELS[method]) });
     } else if (task === 'UT') {
-      // T9 独立实验：不按日期轮换，只按已完成轮次交替 B/C。
+      // T9 独立实验：不按日期轮换，只按已完成轮次交替 B/C/advanced。
       const nextMethod = UT_METHODS[done % UT_METHODS.length];
-      this.setData({ nextMethod, methodIndex: UT_METHODS.indexOf(nextMethod),
+      this.setData({ nextMethod, nextMethodLabel: METHOD_LABELS[nextMethod],
+        methodIndex: UT_METHODS.indexOf(nextMethod),
         methodLabels: UT_METHODS.map((method) => METHOD_LABELS[method]) });
     }
   },
@@ -1086,8 +1106,15 @@ Page({
         const ok = !reason;
         if (fingerprint) segment.rssi = segment.rssi.filter((frame) => frame.t <= fingerprint.deadline);
         this.finish(ok ? 'complete' : 'suspect', reason, fingerprint?.deadline ?? now);
-        if (ok && ++this.stepIndex < this.steps.length) this.prepare(5);
-        else this.resetRun(!ok);
+        if (ok && ++this.stepIndex < this.steps.length) {
+          // 单方向数据已够：短振两下，提示转向下一方位
+          this.buzzStepDone();
+          this.prepare(5);
+        } else {
+          // 整点四个方位全部采完：同样双振，提示可以收起手机
+          if (ok) this.buzzStepDone();
+          this.resetRun(!ok);
+        }
         return;
       }
       if (duration === 0 && elapsed >= 29 * 60) {
@@ -1114,6 +1141,14 @@ Page({
         needsRetry: this.active !== null });
       this.resetRun(false);
     }
+  },
+
+  /** 方位/整点数据达标提示：短振两下（间隔 150 ms），提示转向下一方位或可以收工。 */
+  buzzStepDone(): void {
+    wx.vibrateShort({ type: 'light' });
+    setTimeout(() => {
+      if (!this.disposed) wx.vibrateShort({ type: 'light' });
+    }, 150);
   },
 
   onAbort(): void {
@@ -1276,7 +1311,7 @@ Page({
     const b = point.references?.find((wall) => wall.axis === 'Y');
     this.setData({ surveyPlacementIssue: point.placementIssue ?? '', form: {
       ...this.data.form,
-      anchorA: a?.label ?? '', anchorB: b?.label ?? '',
+      anchorA: a?.label ?? 'N/A', anchorB: b?.label ?? 'N/A',
       distanceA: String(saved?.distanceA ?? a?.baseDistance ?? ''),
       distanceB: String(saved?.distanceB ?? b?.baseDistance ?? ''),
       checkA: String(saved?.checkA ?? a?.baseDistance ?? ''),
@@ -1643,11 +1678,13 @@ Page({
       if (!response.data) throw new Error('后端未返回重放结果');
       const { configId, missingPointIds, checkpoints } = response.data;
       const details = checkpoints.map((row) => {
-        const result = METHODS.map((method) => {
-          const estimate = row.methods[method];
-          if (estimate.errorM === null) return `${method} —`;
-          const source = method === 'C' ? estimate.source === 'fingerprint' ? '（命中）' : '（回退）' : '';
-          return `${method} ${estimate.errorM} m${source}`;
+        const result = Object.entries(row.methods).map(([method, estimate]) => {
+          const label = REPLAY_METHOD_LABELS[method] ?? method;
+          if (estimate.errorM === null) return `${label} —`;
+          const source = method === 'C'
+            ? (estimate.source === 'fingerprint' ? '（命中）' : '（回退）')
+            : method === 'advanced' && estimate.source === 'fingerprint' ? '（融合）' : '';
+          return `${label} ${estimate.errorM} m${source}`;
         });
         return `${row.pointId} · ${result.join(' / ')}`;
       });

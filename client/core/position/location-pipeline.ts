@@ -71,7 +71,7 @@ export interface LocationPipelineOptions {
    */
   useFingerprintDb?: () => boolean;
   useRobustRssi?: () => boolean;
-  experiment?: () => { configId: string; method: 'A' | 'B' | 'C' } | null;
+  experiment?: () => { configId: string; method: 'B' | 'C' | 'advanced' } | null;
   onRawSample?: (sample: BeaconSample) => void;
   /**
    * 查周边动作：仅在返回 true 时给请求体加 includeSurroundings=true，

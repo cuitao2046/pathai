@@ -285,7 +285,7 @@ GeoJSON → 每层平面图 PNG：房间按 roomType pastel 配色，标签锚�
 | `facility` | 每个楼梯口（`facilityType=staircase`，盲/轮椅均不可达）/ 电梯口（`elevator`，可达）（`TF`） | 13 / 10 |
 | `facility_entrance` | 未匹配房间多边形但语义为出入口的标签（门厅/人防主出入口/无障碍出入口…）（`TEN`） | 8 / 0 |
 
-> 合计：`room` 89 / `doorway` 214 / `facility` 23 / `facility_entrance` 8 / `intersection` 131 = **节点 465**；边 **F1 350 / F2 242 = 592**。跨层边顶层 10 条（楼梯 7 + 电梯 3）。
+> 合计（2026-11-29 地图包）：`room` 89 / `doorway` 229 / `facility` 23 / `facility_entrance` 8 / `intersection` 176 = **节点 525**；边 **F1 365 / F2 238 = 603**。跨层边顶层 10 条（楼梯 7 + 电梯 3）。
 
 **边属性（5.2）**：`distance`（米）、`estimatedTime`（视障步速 `BLIND_WALK_SPEED=0.8 m/s`）、`accessibilityLevel`（0 平直 / 2 含门槛/坡度 / 999 含楼梯对视障禁用）、`riskLevel`（0.5 普通走廊 / 5 玻璃门 / 10 楼梯口）、`walkable`、`wheelchairAccessible`、`blindAccessible`。
 

@@ -225,7 +225,7 @@ def create_session(
         experiment = body.experiment
         require_plan(db, experiment.planId, "NV", published.map_version)
         config = frozen_config(db, experiment.configId, published.map_version)
-        profile = config["A" if experiment.method == "A" else "B"]
+        profile = config["B"]
         settings = replace(settings, nav_arrival_radius_m=config["arrivalRadiusM"],
                            nav_turn_prompt_distance_m=config["turnPromptDistanceM"],
                            location_params_version=profile["paramsVersion"])

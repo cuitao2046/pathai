@@ -109,6 +109,14 @@ export class FloorMapViewport {
     this.clampPan();
   }
 
+  /** 恢复外部保存的缩放/平移（重建后保持视图不变），越界按当前 bounds 夹紧。 */
+  restore(scale: number, offsetX: number, offsetY: number): void {
+    this.scale = Math.min(Math.max(scale, this.minScale), this.maxScale);
+    this.offsetX = offsetX;
+    this.offsetY = offsetY;
+    this.clampPan();
+  }
+
   /** bounds 中心对齐屏幕中心。 */
   private centerOnBounds(): void {
     const cx = (this.bounds.minX + this.bounds.maxX) / 2;
