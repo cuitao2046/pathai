@@ -105,6 +105,67 @@ def test_shorter_fingerprint_window_keeps_sample_and_beacon_requirements(client,
     assert upload(12_000, frames).status_code == 200
 
 
+def test_t4_route_plan_reuses_compatible_segments_and_builds(client, app, auth_headers):
+    def post(path, data):
+        return client.post(f"/api/v1/field/{path}", headers=auth_headers, json=data)
+
+    retained = point("FP-1-C01")
+    changed = point("FP-1-C02")
+    assert post("plans", plan(points=[retained, changed])).status_code == 200
+    known = [b.beaconId for b in app.state.map_repository.latest(SITE).pkg.beacons
+             if b.major is not None and b.minor is not None][:3]
+    frames = [dict(t=START + 199 * i, beacon=known[i % 3], rssi=-65) for i in range(60)]
+    for original in (retained, changed):
+        for part, orientation in enumerate("NESW", start=1):
+            row = segment(pointId=original["pointId"], part=part, orientation=orientation,
+                          segmentId=f"original-{original['pointId']}-{orientation}", rssi=frames)
+            assert post("segments", row).status_code == 200
+    route = {**plan(points=[retained, {**changed, "x": changed["x"] + 1}]),
+             "planId": "route-makeup", "reusePlanId": "plan-FP"}
+    published = post("plans", route)
+    assert published.status_code == 200, published.text
+    assert post("plans", route).json()["duplicate"] is True
+    progress = client.get(f"/api/v1/field/plans?day={DAY}", headers=auth_headers).json()["progress"]
+    assert len(progress) == 4
+    assert {(row["planId"], row["pointId"]) for row in progress} == {("route-makeup", retained["pointId"])}
+    makeup = client.get(f"/api/v1/field/fingerprint-makeup?day=2026-11-20&mapVersion={VERSION}",
+                        headers=auth_headers).json()
+    assert makeup["points"] == [changed["pointId"]]
+    for part, orientation in enumerate("NESW", start=1):
+        row = segment(pointId=changed["pointId"], part=part, orientation=orientation,
+                      segmentId=f"new-{orientation}", batch=published.json()["batch"],
+                      planId="route-makeup", rssi=frames)
+        assert post("segments", row).status_code == 200
+    built = post("fingerprint-build", dict(mapVersion=VERSION, planIds=["route-makeup"]))
+    assert built.status_code == 200, built.text
+
+
+def test_field_analysis_does_not_mark_route_corridor_as_illegal():
+    from tools.analyze_field_experiment import _legal_flags, load_geometry
+
+    path = Path(__file__).resolve().parents[1] / "maps_data" / SITE / "2026-11-29.2.json"
+    floor = load_geometry(path)["1"]
+    x, y = -60.542, -13.153  # 现场 T8 第一段中心线，F1-CR-0044。
+    assert not any(_legal_flags(floor, [], x, y, False).values())
+    room_positions = [n["coordinates"] for n in json.loads(path.read_bytes())["floors"]["1"]["topology"]["nodes"]
+                      if n["type"] == "room"]
+    assert any(_legal_flags(floor, [], *position, False)["inRoom"] for position in room_positions)
+
+
+def test_six_point_route_times_speech_against_actual_corner_mark():
+    run = {"checkpoints": [{"pointId": "CP-03", "t": 10_000}]}
+    events = [{"kind": "turn_reference", "pointId": "CP-03", "nodeId": "turn", "announcementId": "P-03"},
+              {"kind": "speech_started", "source": "nav:instruction:left", "t": 8_000},
+              {"kind": "turn_haptic", "instructionId": "left", "t": 10_200}]
+    instructions = {"left": {"instruction": {"trigger": {"nodeId": "turn"}}}}
+    result = turn_reference_timing(run, events, instructions, {"CP-03"})["CP-03"]
+    assert result["speech"]["deltaMs"] == -2000
+    assert result["speech"]["referencePointId"] == "CP-03"
+    assert result["haptic"]["deltaMs"] == 200
+    legacy = turn_reference_timing(run, events, instructions, {"CP-03", "P-03"})["CP-03"]
+    assert legacy["speech"]["status"] == "reference_missing"
+
+
 def test_t8_publishes_all_route_points_in_map_order(client, app, auth_headers, maps_dir):
     version = "2026-11-20.3"
     relative = Path(SITE, f"{version}.json")
@@ -345,10 +406,11 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     app.state.runtime_params.invalidate()
     assert client.get("/api/v1/config/location-params").json()["paramsVersion"] != "field-B"
     now = datetime.now(timezone.utc).isoformat()
-    def estimate(method, sequence, rssi):
+    def estimate(method, sequence, rssi, config_id="field-v1"):
         result = client.post("/api/v1/locations/estimate", headers=auth_headers, json={
             "siteId": SITE, "mapVersion": VERSION, "sequence": sequence, "collectedAt": now,
-            "experimentConfigId": "field-v1", "experimentMethod": method,
+            "experimentConfigId": config_id, "experimentMethod": method,
+            "imu": {"samples": [], "headingDeg": 0},
             "beacons": [{"beaconId": b.beaconId, "rssi": rssi, "observedAt": now} for b in beacons],
         })
         assert result.status_code == 200, result.text
@@ -483,7 +545,7 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert metrics["timeliness"]["byMethod"]["C"]["arrivalDetectionDeltaMs"]["n"] == 1
     assert metrics["usability"]["updateIntervalMs"]["n"] == 1
     assert metrics["timeliness"]["arrivalDetectionDeltaMs"]["n"] == 1
-    assert metrics["analysisConfig"]["analysisMetricVersion"] == "1.1"
+    assert metrics["analysisConfig"]["analysisMetricVersion"] == "1.2"
     assert metrics["analysisConfig"]["export"]["exportMetricVersion"] == "1.0"
     _, details = analyze(zip_path, replay_path, with_details=True)
     assert len(details["segments"]) == sum(metrics["counts"].values())
@@ -492,6 +554,13 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert {row["method"] for row in details["accuracy_checkpoints"]} == {
         "B", "C", "C-dir", "C-oracle", "advanced"}
     assert any(row["kind"] == "arrival" for row in details["timing_events"])
+    sanitized = analyze(zip_path, replay_path, exclude_runs=["nav-run"])
+    assert sanitized["navigation"] == []
+    assert "NV" not in sanitized["accuracy"]["tasks"]
+    assert sanitized["analysisConfig"]["excludedRunIds"] == ["nav-run"]
+    assert sanitized["counts"]["NV"] == 1
+    assert sanitized["excludedSegments"] == [{"runId": "nav-run", "segmentId": "A-NV-C-1"}]
+
 
     # T6 静态对比：标定文件可用时追加 B-cal/C-cal 臂，供决定是否给 C 臂开启逐信标标定；
     # 冻结配置记录开关模式（此用例默认关闭），回放 advanced 臂不叠加标定。
@@ -519,6 +588,46 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
     assert {"B", "C", "B-cal", "C-cal"} <= set(methods)
     assert methods["B-cal"]["calibratedBeacons"] == len(beacons)
     assert methods["C-cal"]["source"] == "trilateration"
+
+    # Freeze both features, then remove current radio data and turn production flags off.
+    with session_scope() as db:
+        db.add(CalibrationActivePointer(site_id=SITE, param_version="field-B",
+                                       grid_version="grid", updated_at_epoch=int(time.time())))
+        db.commit()
+    app.state.settings = replace(app.state.settings, location_fp_directional_enabled=True,
+                                 location_per_beacon_calib_enabled=True)
+    frozen = client.post("/api/v1/field/configurations", headers=auth_headers,
+                         json={"configId": "field-v2", "mapVersion": VERSION})
+    assert frozen.status_code == 200, frozen.text
+    (calib_dir / "beacon_radio_params.json").unlink()
+    app.state.settings = replace(app.state.settings, location_fp_directional_enabled=False,
+                                 location_per_beacon_calib_enabled=False)
+    reset_calibration_cache()
+    from pathai_backend.routers import field, location
+
+    load_rows = location.load_fingerprint_rows
+    orientations = []
+
+    def observe_rows(*args, **kwargs):
+        orientations.append(kwargs.get("orientation"))
+        return load_rows(*args, **kwargs)
+
+    monkeypatch.setattr(location, "load_fingerprint_rows", observe_rows)
+    advanced = estimate("advanced", 5, -90, config_id="field-v2")
+    assert orientations == ["N"]
+    assert advanced["paramsVersion"] == "field-B+pbcal"
+    monkeypatch.delitem(calibration._LAST_WRITE, "field_replay")
+    replay = client.post("/api/v1/field/replay", headers=auth_headers,
+                         json={"configId": "field-v2", "runId": "static-run"})
+    assert replay.status_code == 200, replay.text
+    methods = replay.json()["checkpoints"][0]["methods"]
+    assert methods["advanced"]["options"]["perBeaconCalib"]
+    assert methods["advanced"]["fingerprintMode"] == "directional"
+    with session_scope() as db:
+        config = field.frozen_config(db, "field-v2", VERSION)
+        assert len(config["perBeaconCalib"]["version"]) == 64
+        radio = field.frozen_radio_calibration(config)
+        assert {item.bias_db for item in radio.per_beacon.values()} == {2.0}
 
 
 def test_uturn_timing_uses_checkpoint_and_speech_started():

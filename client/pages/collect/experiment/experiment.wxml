@@ -184,6 +184,7 @@
       <view class="panel">
         <view class="muted">{{surveyPublished}}</view>
         <button class="primary" disabled="{{busy || demo || !pointLabels.length}}" bindtap="onCopyAndPublish">复制候选真值并发布</button>
+        <button wx:if="{{taskIndex === 1}}" class="secondary" disabled="{{busy || demo || !pointLabels.length || pending}}" bindtap="onPublishRouteMakeup">发布路线补采清单</button>
         <view class="muted">用候选数据补齐未登记点，已有复测点使用最新版本。</view>
         <view class="muted">{{surveyPlanRequirement}}</view>
         <view class="muted">首次登记或真值调整后发布。新版从发布当天起沿用。</view>

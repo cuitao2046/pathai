@@ -475,6 +475,14 @@ class TestNavUpdate:
         assert resp.json()["status"] == "active"
         assert resp.json()["event"] == "instruction"
 
+    def test_route_projection_cannot_trigger_arrival(self, client, session, auth_headers, monkeypatch):
+        from pathai_backend.routers import nav
+
+        monkeypatch.setattr(nav, "_snap_to_route", lambda *_: (DEST_P[0] + 1.9, DEST_P[1], 1.9))
+        response = _update(client, auth_headers, session["sessionId"], 1, DEST_P[0] + 1.9, DEST_P[1] + 1.9)
+        assert response.status_code == 200
+        assert response.json()["status"] == "active"
+
     def test_off_route_triggers_reroute(self, client, session, auth_headers):
         resp = _update(client, auth_headers, session["sessionId"], 3, *OFFROUTE_P)
         assert resp.status_code == 200

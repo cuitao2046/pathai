@@ -22,7 +22,7 @@ FILES = {
 }
 TURN_ACTIONS = {"turn_left", "turn_right", "u_turn"}
 DEFAULT_JUMP_THRESHOLD_M = 3.0
-ANALYSIS_METRIC_VERSION = "1.1"
+ANALYSIS_METRIC_VERSION = "1.2"
 #: T9 时效口径：|播报 − 检查点打点| ≤ 1s 视为同时；P90 目标 ≤ 1.5s。
 UTURN_SAME_TIME_MS = 1000
 UTURN_P90_TARGET_MS = 1500
@@ -51,7 +51,7 @@ DETAIL_FIELDS = {
     ],
     "timing_events": [
         "runId", "method", "pointId", "kind", "status", "signalAtEpoch", "referenceAtEpoch",
-        "deltaMs", "relativeM", "announcementId", "instructionId", "distanceM",
+        "deltaMs", "relativeM", "announcementId", "referencePointId", "instructionId", "distanceM",
     ],
     "uturn_timing": [
         "runId", "method", "pointId", "checkAtEpoch", "speechAtEpoch", "detectedAtEpoch",
@@ -81,7 +81,7 @@ def progress(polyline, point, max_offset=None):
     return best[1] if best and (max_offset is None or best[0] <= max_offset) else None
 
 
-def turn_reference_timing(run, events, instructions):
+def turn_reference_timing(run, events, instructions, planned_points=None):
     def timing(signal_at, reference_at):
         delta = signal_at - reference_at if signal_at is not None and reference_at is not None else None
         if delta is None:
@@ -113,8 +113,13 @@ def turn_reference_timing(run, events, instructions):
                if instruction["instruction"].get("trigger", {}).get("nodeId") == reference["nodeId"]]
         instruction_id = ids[0] if len(ids) == 1 else None
         announcement_id = reference["announcementId"]
-        announcement = timing(speech.get(instruction_id), checkpoints.get(announcement_id, marks.get(announcement_id)))
-        vibration = timing(haptics.get(instruction_id), checkpoints.get(point_id))
+        mark_at = checkpoints.get(announcement_id, marks.get(announcement_id))
+        ref_id = announcement_id
+        if mark_at is None and planned_points is not None and announcement_id not in planned_points:
+            mark_at = checkpoints.get(point_id)
+            ref_id = point_id
+        announcement = {**timing(speech.get(instruction_id), mark_at), "referencePointId": ref_id}
+        vibration = {**timing(haptics.get(instruction_id), checkpoints.get(point_id)), "referencePointId": point_id}
         if enabled is False and vibration["signalAtEpoch"] is None:
             vibration["status"] = "disabled"
         if len(ids) > 1:
@@ -130,7 +135,7 @@ def turn_reference_timing(run, events, instructions):
     return results
 
 
-def check_navigation(run, config):
+def check_navigation(run, config, planned_points=None):
     events = run["navigation"]
     estimates = [e for e in events if e["kind"] == "estimate" and e.get("position")]
     instructions = {e["instruction"]["instructionId"]: e for e in events
@@ -182,7 +187,7 @@ def check_navigation(run, config):
         arrival["distanceM"] = round(distance, 2)
         arrival["withinFrozenRadius"] = last["floorId"] == terminal["floorId"] and distance <= config["arrivalRadiusM"]
     return {"runId": run["runId"], "method": run["method"], "turns": turn_scores,
-            "turnTiming": turn_reference_timing(run, events, instructions), "arrival": arrival}
+            "turnTiming": turn_reference_timing(run, events, instructions, planned_points), "arrival": arrival}
 
 
 def uturn_timing(run):
@@ -380,6 +385,7 @@ def _availability(segments, jump_threshold):
 FIT_TOLERANCE_M = 1.0
 DOOR_EXEMPT_RADIUS_M = 2.5
 HAZARD_PROXIMITY_M = 0.5
+PUBLIC_ROOM_TYPES = {"corridor", "lobby", "stair_lobby", "elevator_lobby", "activity", "atrium"}
 SITE_NAME = "school-building-01"
 
 
@@ -395,8 +401,16 @@ def load_geometry(path):
                  if edge.get("from") in nodes and edge.get("to") in nodes]
 
         def rings(kind):
-            return [feature["geometry"]["coordinates"][0] for feature in geo.get(kind, [])
-                    if feature.get("geometry", {}).get("type") == "Polygon"]
+            polygons = []
+            for feature in geo.get(kind, []):
+                geometry = feature.get("geometry", {})
+                props = feature.get("properties") or {}
+                if geometry.get("type") != "Polygon":
+                    continue
+                if kind == "rooms" and props.get("roomType", props.get("type")) in PUBLIC_ROOM_TYPES:
+                    continue
+                polygons.append(geometry["coordinates"])
+            return polygons
 
         floors[floor_id] = {
             "walls": [(feature["geometry"]["coordinates"],
@@ -436,6 +450,11 @@ def _inside(ring, x, y):
     return inside
 
 
+def _inside_polygon(rings, x, y):
+    outer, *holes = rings
+    return _inside(outer, x, y) and not any(_inside(hole, x, y) for hole in holes)
+
+
 def _project_route(polyline, x, y, floor_id):
     best, offset = None, 0.0
     for start, end in zip(polyline, polyline[1:]):
@@ -459,9 +478,10 @@ def _legal_flags(floor, hazards, x, y, blind):
         flags["inWall"] = any(
             _point_to_segment(x, y, points[index], points[index + 1]) < thickness / 2
             for points, thickness in floor["walls"] for index in range(len(points) - 1))
-        flags["inRoom"] = any(_inside(ring, x, y) for ring in floor["rooms"])
-    flags["inColumn"] = any(_inside(ring, x, y) for ring in floor["columns"])
-    flags["inElevator"] = any(_inside(ring, x, y) for ring in floor["elevators"])
+        flags["inRoom"] = any(_inside(outer, x, y) and not any(_inside(hole, x, y) for hole in holes)
+                              for outer, *holes in floor["rooms"])
+    flags["inColumn"] = any(_inside(rings[0], x, y) for rings in floor["columns"])
+    flags["inElevator"] = any(_inside(rings[0], x, y) for rings in floor["elevators"])
     if blind:
         # 危险区不参与门洞豁免：楼梯口等阻断区即使靠近门洞也应计入。
         flags["inHazard"] = any(
@@ -738,6 +758,7 @@ def _timing_details(nav):
                     "referenceAtEpoch": _value(item["referenceAtEpoch"]),
                     "deltaMs": _value(item["deltaMs"]), "relativeM": _value(relative),
                     "announcementId": armed.get("announcementId", ""),
+                    "referencePointId": item.get("referencePointId", ""),
                     "instructionId": armed.get("instructionId") or "", "distanceM": "",
                 })
         arrival = run["arrival"]
@@ -770,7 +791,9 @@ def _load_site_geometry(bundle, namelist, geometry_path, hazard_path):
 
 
 def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_details=False,
-            geometry_path=None, hazard_path=None, tolerance=FIT_TOLERANCE_M):
+            geometry_path=None, hazard_path=None, tolerance=FIT_TOLERANCE_M, exclude_runs=()):
+    excluded_runs = set(exclude_runs)
+    excluded_segments = []
     with ZipFile(path) as bundle:
         namelist = set(bundle.namelist())
         required = {*FILES.values(), "ground_truth.csv", "observer_records.csv", "manifest.json"}
@@ -781,7 +804,9 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
         info = json.loads(bundle.read("manifest.json"))
         configs = {c["configId"]: c for c in info["frozenConfigurations"]}
         plan_points = {}
+        planned_ids = {}
         for plan in info.get("plans", []):
+            planned_ids[plan["planId"]] = {point["pointId"] for point in plan.get("points", [])}
             target = plan_points.setdefault(plan["task"], {})
             for point in plan.get("points", []):
                 target.setdefault(point["pointId"], point)
@@ -807,10 +832,15 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
                         raise ValueError(f"{file} 含重复段或任务分类错误")
                     ids.add(row["segmentId"])
                     count += 1
+                    if row["runId"] in excluded_runs:
+                        excluded_segments.append({"segmentId": row["segmentId"], "runId": row["runId"]})
+                        if details is not None:
+                            details["exclusions"].append({"segmentId": row["segmentId"], "reason": "excluded_run"})
+                        continue
                     if details is not None:
                         details["segments"].append(_segment_detail(row, plan_points))
                     if task == "NV" and row["status"] == "complete":
-                        run = check_navigation(row, configs[row["configId"]])
+                        run = check_navigation(row, configs[row["configId"]], planned_ids.get(row.get("planId")))
                         if geometry is not None:
                             run["fit"] = fit_metrics(row, geometry, hazards, tolerance)
                         nav.append(run)
@@ -823,8 +853,14 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
                         uturn_runs.append(uturn_timing(row))
             if count != info["counts"].get(task, 0):
                 raise ValueError(f"{file} 与 manifest 计数不一致")
-        observed = Counter((r["turnRating"] for r in rows(bundle, "observer_records.csv") if r["turnRating"]))
+        observed = Counter(r["turnRating"] for r in rows(bundle, "observer_records.csv")
+                           if r["turnRating"] and r.get("runId") not in excluded_runs)
         truth_rows = sum(1 for _ in rows(bundle, "ground_truth.csv"))
+    unknown = excluded_runs - {item["runId"] for item in excluded_segments}
+    if unknown:
+        raise ValueError("归档没有待排除的轮次：" + "、".join(sorted(unknown)))
+    if excluded_runs:
+        replay = [row for row in replay_documents(replay) if row.get("runId") not in excluded_runs]
     if details is not None:
         details["runs"] = _run_details(details["segments"])
         details["accuracy_checkpoints"] = _accuracy_details(replay, plan_points)
@@ -838,6 +874,7 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
     report = {"counts": info["counts"], "truthRows": truth_rows, "observerTurnRatings": dict(observed),
               "C": {"fingerprintHits": c["fingerprint"], "fallbacksToB": c["trilateration"],
                     "fallbackRate": c["trilateration"] / attempts if attempts else None},
+              "excludedSegments": excluded_segments,
               "navigation": nav,
               "accuracy": replay_metrics(replay),
               "usability": navigation_metrics(nav_segments, jump_threshold),
@@ -845,7 +882,8 @@ def analyze(path, replay=None, jump_threshold=DEFAULT_JUMP_THRESHOLD_M, with_det
               "timeliness": timing_metrics(nav),
               "uturn": uturn_metrics(uturn_runs),
               "analysisConfig": {"analysisMetricVersion": ANALYSIS_METRIC_VERSION, "jumpThresholdM": jump_threshold,
-                                 "fitToleranceM": tolerance, "doorExemptRadiusM": DOOR_EXEMPT_RADIUS_M,
+                                 "fitToleranceM": tolerance, "excludedRunIds": sorted(excluded_runs),
+                                 "doorExemptRadiusM": DOOR_EXEMPT_RADIUS_M,
                                  "hazardProximityM": HAZARD_PROXIMITY_M,
                                  "uturnSameTimeMs": UTURN_SAME_TIME_MS,
                                  "uturnP90TargetMs": UTURN_P90_TARGET_MS,
@@ -968,6 +1006,7 @@ def write_manifest(path, *, archive, replay, jump_threshold, report, details=Non
         "inputs": {"archive": _file_info(archive), "replay": _file_info(replay)},
         "parameters": {"jumpThresholdM": jump_threshold,
                        "fitToleranceM": report.get("analysisConfig", {}).get("fitToleranceM"),
+                       "excludedRunIds": report.get("analysisConfig", {}).get("excludedRunIds"),
                        "export": report.get("analysisConfig", {}).get("export")},
         "counts": report.get("counts"),
         "outputs": outputs,
@@ -990,10 +1029,12 @@ def main():
     parser.add_argument("--hazards", help="危险区 JSON；缺省使用 backend/hazards_data 下同名文件")
     parser.add_argument("--tolerance", type=float, default=FIT_TOLERANCE_M,
                         help="贴合度的路线容差（米），默认 1.0")
+    parser.add_argument("--exclude-run", action="append", default=[], metavar="RUN_ID",
+                        help="排除已在场记注明原因的调试轮，可重复使用，原始 ZIP 保留")
     args = parser.parse_args()
     result = analyze(args.archive, replay=args.replay, jump_threshold=args.jump_threshold,
                      with_details=bool(args.details_dir), geometry_path=args.geometry,
-                     hazard_path=args.hazards, tolerance=args.tolerance)
+                     hazard_path=args.hazards, tolerance=args.tolerance, exclude_runs=args.exclude_run)
     if args.details_dir:
         report, details = result
         write_details(details, args.details_dir)

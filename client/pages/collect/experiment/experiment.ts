@@ -1379,16 +1379,30 @@ Page({
   },
   onCopyAndPublish(): void { void this.publishSurvey(true); },
   onPublish(): void { void this.publishSurvey(false); },
-  async publishSurvey(copyCandidates: boolean): Promise<void> {
+  onPublishRouteMakeup(): void { void this.publishSurvey(true, true); },
+  async publishSurvey(copyCandidates: boolean, routeMakeup = false): Promise<void> {
     if (this.data.demo || this.data.busy || this.data.tab !== 2 || !this.surveyPoints.length) return;
     this.setData({ busy: true });
     try {
+      const source = routeMakeup ? this.matchingPlans()[0] : undefined;
+      const sampled = new Set(this.remoteProgress.filter((row) =>
+        source !== undefined && row.planId === source.planId && row.status === 'complete',
+      ).map((row) => row.pointId));
+      if (routeMakeup && (!source || source.task !== 'FP' || !sampled.size || this.data.pending)) {
+        this.setData({ issue: '请先补传采集记录，并刷新当前 T4 正式批次的进度' });
+        return;
+      }
+      const included = routeMakeup ? this.surveyPoints.filter((point) =>
+        sampled.has(point.pointId) || FIELD_GRID_BY_ID.get(point.pointId)?.routeTags.includes('R1'),
+      ) : this.surveyPoints;
+      const includedIds = new Set(included.map((point) => point.pointId));
       const records = this.surveyRecords();
       const { baselines, skipped } = copyCandidates
-        ? missingSurveyBaselines(this.surveyPoints, records, fieldDay()) : { baselines: [], skipped: [] };
+        ? missingSurveyBaselines(included, records, fieldDay()) : { baselines: [], skipped: [] };
       const updatedRecords = [...records, ...baselines];
-      const points = this.surveyPlanPoints(updatedRecords);
-      const plan = { task: this.task(), mapVersion: this.mapVersion, day: fieldDay(), points };
+      const points = this.surveyPlanPoints(updatedRecords).filter((point) => includedIds.has(point.pointId));
+      const plan = { task: this.task(), mapVersion: this.mapVersion, day: fieldDay(), points,
+        ...(source ? { reusePlanId: source.planId } : {}) };
       const [min, max] = planPointLimits(plan.task);
       const skippedText = skipped.length ? `。${skipped.length} 个点未通过测距参照和坐标校验：${skipped.join('、')}` : '';
       if (points.length < min || points.length > max) {
@@ -1402,9 +1416,12 @@ Page({
       }
       const copyText = baselines.length ? `其中 ${baselines.length} 个点使用候选 base 真值。` : '';
       const skippedCount = skipped.length ? `跳过 ${skipped.length} 个未通过校验的点。` : '';
+      const reuseText = source
+        ? `沿用 ${source.batch} 中真值一致的合格采集段。请确认信标布设和采集条件未变。`
+        : '';
       const confirmed = await new Promise<boolean>((resolve) => wx.showModal({
-        title: '发布正式清单',
-        content: `发布 ${points.length} 个点，自 ${plan.day} 起沿用。${copyText}${skippedCount}批次号由系统生成。`,
+        title: routeMakeup ? '发布路线补采清单' : '发布正式清单',
+        content: `发布 ${points.length} 个点，自 ${plan.day} 起沿用。${copyText}${skippedCount}${reuseText}`,
         success: (r) => resolve(r.confirm), fail: () => resolve(false),
       }));
       if (!confirmed) return;

@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from pathai_backend.config import Settings
 from pathai_backend.grid_recompute import (
@@ -533,13 +533,14 @@ def _mark_grid_ready(db, run_id: str, grid: GridRecomputeResult) -> None:
 
 def _mark_grid_failed(db, run_id: str, code: str, message: str) -> None:
     db.rollback()
-    run = db.get(CalibrationRun, run_id)
-    if run is None or run.grid_state == "ready":
-        return  # 竞态：网格已成功，忽略迟到的失败
-    run.grid_state = "failed"
-    run.grid_error = message
-    run.updated_at_epoch = _now()
-    db.commit()
+    updated = db.execute(
+        update(CalibrationRun)
+        .where(CalibrationRun.run_id == run_id, CalibrationRun.grid_state == "pending")
+        .values(grid_state="failed", grid_error=message, updated_at_epoch=_now())
+    )
+    if not updated.rowcount:
+        db.rollback()
+        return
     audit(db, "calibration_grid", False, {"runId": run_id, "error": code})
     db.commit()
 

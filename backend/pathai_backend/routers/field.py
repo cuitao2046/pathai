@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import csv
 from collections import defaultdict
+from dataclasses import asdict
+from hashlib import sha256
 import io
 import json
 from math import hypot, isinf
@@ -22,6 +24,8 @@ from pathai_backend import calibration_service, fingerprint_library
 from pathai_backend.advanced_localization import (
     CALIBRATION_FILE_NAME,
     AdvancedOptions,
+    BeaconCalibration,
+    RadioCalibration,
     estimate_advanced,
     load_fingerprint_rows,
     load_radio_calibration,
@@ -108,6 +112,7 @@ class TaskPlan(BaseModel):
     day: date
     mapVersion: Version
     points: list[Point] = Field(min_length=1, max_length=256)
+    reusePlanId: RecordId | None = None
 
 
 class FreezeRequest(BaseModel):
@@ -270,6 +275,22 @@ def frozen_location_params(config: dict, method: str) -> LocationParams:
     )
 
 
+def frozen_fingerprint_directional(config: dict) -> bool:
+    return (config.get("fingerprint") or {}).get("mode") == "directional"
+
+
+def frozen_radio_calibration(config: dict) -> RadioCalibration | None:
+    frozen = config.get("perBeaconCalib") or {}
+    parameters = frozen.get("parameters")
+    if frozen.get("mode") != "on" or parameters is None:
+        return None
+    return RadioCalibration(
+        rssi_at_1m=parameters["rssi_at_1m"],
+        path_loss_n=parameters["path_loss_n"],
+        per_beacon={key: BeaconCalibration(**item) for key, item in parameters["per_beacon"].items()},
+    )
+
+
 def require_plan(db: Session, plan_id: str, task: str, map_version: str) -> dict:
     row = db.get(FieldRecord, ("plan", plan_id))
     plan = json.loads(row.payload) if row is not None else None
@@ -309,20 +330,45 @@ def clock():
     return {"serverTimeMs": time.time_ns() // 1_000_000}
 
 
+def _plan_segment_rows(plan: dict, rows: list[dict]):
+    reused_ids = set(plan.get("reusedSegmentIds", ()))
+    for row in rows:
+        if row["planId"] == plan["planId"]:
+            yield row
+        elif row["segmentId"] in reused_ids:
+            yield {**row, "planId": plan["planId"], "batch": plan["batch"]}
+
+
+def _reused_fingerprint_segments(
+    source: dict, points: list[dict], rows: list[dict], catalog: set[str],
+) -> list[str]:
+    def truth(point):
+        return point["floorId"], point["x"], point["y"]
+
+    target_by_id = {point["pointId"]: truth(point) for point in points}
+    matching = {point["pointId"] for point in source["points"]
+                if target_by_id.get(point["pointId"]) == truth(point)}
+    selected = {}
+    for row in sorted(_plan_segment_rows(source, rows), key=lambda row: row["startedAtEpoch"]):
+        if (row["pointId"] in matching and row["status"] == "complete"
+                and len(_vectors(row["rssi"], catalog)) >= 3):
+            selected.setdefault((row["pointId"], row["orientation"]), row["segmentId"])
+    return sorted(selected.values())
+
+
 @router.get("/field/plans")
 def plans(day: date, db: Session = Depends(get_db_session)):
     day_key = day.isoformat()
     scheduled = list(_active_plans(db, day_key).values())
-    plan_ids = {p["planId"] for p in scheduled}
     fields = ("segmentId", "runId", "planId", "task", "batch", "pointId", "orientation",
               "part", "status", "startedAtEpoch", "mapVersion")
     progress = []
-    for row in _rows(db, "segment"):
-        if row["planId"] not in plan_ids:
-            continue
-        started = _segment_day(row["startedAtEpoch"])
-        if started == day_key or (started < day_key and row["task"] in ("CAL", "FP")):
-            progress.append({key: row[key] for key in fields})
+    rows = list(_rows(db, "segment"))
+    for plan in scheduled:
+        for row in _plan_segment_rows(plan, rows):
+            started = _segment_day(row["startedAtEpoch"])
+            if started == day_key or (started < day_key and row["task"] in ("CAL", "FP")):
+                progress.append({key: row[key] for key in fields})
     return {"plans": scheduled, "progress": progress}
 
 
@@ -333,8 +379,8 @@ def fingerprint_makeup(day: date, mapVersion: Version, db: Session = Depends(get
     if plan is None or plan["day"] >= day_key:
         return {"points": []}
     collected = set()
-    for row in _rows(db, "segment"):
-        if row["status"] == "complete" and row["planId"] == plan["planId"] and _segment_day(row["startedAtEpoch"]) <= day_key:
+    for row in _plan_segment_rows(plan, list(_rows(db, "segment"))):
+        if row["status"] == "complete" and _segment_day(row["startedAtEpoch"]) <= day_key:
             collected.add((row["pointId"], row["part"]))
     points = (p["pointId"] for p in plan["points"])
     return {"points": [point for point in points if any((point, part) not in collected for part in range(1, 5))]}
@@ -367,7 +413,11 @@ def publish_plan(body: TaskPlan, request: Request, db: Session = Depends(get_db_
         raise ApiError(400, "INVALID_REQUEST",
                        f"请按地图中的 {PLAN_TASK_LABELS[body.task]} 检查点顺序发布清单",
                        details={"field": "points", "expectedPointIds": ordered_ids})
+    if body.reusePlanId is not None and (body.task != "FP" or body.reusePlanId == body.planId):
+        raise ApiError(422, "INVALID_FIELD_PLAN", "只有 T4 可以沿用其他正式清单的采集段")
     payload = body.model_dump(mode="json")
+    if body.reusePlanId is None:
+        payload.pop("reusePlanId")
     # Keep the original representation for unversioned points so older
     # clients can still safely retry an already published plan.
     for point in payload["points"]:
@@ -379,6 +429,7 @@ def publish_plan(body: TaskPlan, request: Request, db: Session = Depends(get_db_
     def existing_batch(row: FieldRecord) -> dict:
         existing = json.loads(row.payload)
         batch = existing.pop("batch")
+        existing.pop("reusedSegmentIds", None)
         if row.operator != operator or existing != payload:
             raise ApiError(409, "FIELD_RECORD_CONFLICT", "记录编号已被不同内容使用")
         return {"recordId": body.planId, "duplicate": True, "batch": batch}
@@ -387,6 +438,14 @@ def publish_plan(body: TaskPlan, request: Request, db: Session = Depends(get_db_
     if previous is not None:
         return existing_batch(previous)
 
+    reused_ids = []
+    if body.reusePlanId is not None:
+        source = require_plan(db, body.reusePlanId, "FP", body.mapVersion)
+        if source["day"] > payload["day"]:
+            raise ApiError(422, "INVALID_FIELD_PLAN", "不能沿用晚于本清单日期的 T4 样本")
+        rows = [row for row in _rows(db, "segment") if _segment_day(row["startedAtEpoch"]) <= payload["day"]]
+        catalog = {b.beaconId for b in package.pkg.beacons if b.major is not None and b.minor is not None}
+        reused_ids = _reused_fingerprint_segments(source, payload["points"], rows, catalog)
     day_key = body.day.isoformat().replace("-", "")
     table = FieldRecord.__table__
     # On first use, continue past any matching batch already published by an older client.
@@ -424,7 +483,10 @@ def publish_plan(body: TaskPlan, request: Request, db: Session = Depends(get_db_
             db.rollback()
             return {"recordId": active["planId"], "duplicate": True, "batch": active["batch"], "unchanged": True}
         batch = f"{day_key}-{sequence:03d}"
-        packed = json.dumps({**payload, "batch": batch}, ensure_ascii=False, sort_keys=True,
+        stored = {**payload, "batch": batch}
+        if reused_ids:
+            stored["reusedSegmentIds"] = reused_ids
+        packed = json.dumps(stored, ensure_ascii=False, sort_keys=True,
                             separators=(",", ":"), allow_nan=False)
         db.add(FieldRecord(kind="plan", record_id=body.planId, operator=operator, payload=packed))
         db.commit()
@@ -460,6 +522,15 @@ def freeze(body: FreezeRequest, request: Request, db: Session = Depends(get_db_s
         raise ApiError(409, "INVALID_FIELD_CONFIG", "指纹库与待冻结地图版本不一致")
     base = request.app.state.settings
     settings = request.app.state.runtime_params.get()
+    per_beacon = {"mode": "off"}
+    if base.location_per_beacon_calib_enabled:
+        radio = load_radio_calibration(base.calibration_grid_baseline_dir / CALIBRATION_FILE_NAME)
+        if radio is None:
+            raise ApiError(422, "INVALID_FIELD_CONFIG", "逐信标标定已启用，请先提供有效标定文件")
+        parameters = asdict(radio)
+        canonical = json.dumps(parameters, sort_keys=True, separators=(",", ":"))
+        per_beacon = {"mode": "on", "version": sha256(canonical.encode()).hexdigest(),
+                      "parameters": parameters}
     return _write(db, request, "config", body.configId, {
         "configId": body.configId, "mapVersion": body.mapVersion, "frozenAt": time.time_ns() // 1_000_000,
         "B": {"rssiAt1m": fitted.rssi_at_1m, "pathLossN": fitted.path_loss_n,
@@ -476,8 +547,7 @@ def freeze(body: FreezeRequest, request: Request, db: Session = Depends(get_db_s
                         else "pooled"},
         # 逐信标 bias/σ 的模式随配置冻结：回放 advanced 臂按此决定是否叠加标定，
         # 是否给 C 臂正式开启由 T6 静态误差对比（B vs B-cal）判定。
-        "perBeaconCalib": {"mode": "on" if base.location_per_beacon_calib_enabled
-                           else "off"},
+        "perBeaconCalib": per_beacon,
         "arrivalRadiusM": settings.nav_arrival_radius_m,
         "turnPromptDistanceM": settings.nav_turn_prompt_distance_m,
     })
@@ -535,14 +605,16 @@ def _sample_rows(db: Session, body: PublishSamplesRequest, task: str):
     plans = {key: require_plan(db, key, task, body.mapVersion) for key in body.planIds}
     selected = {}
     steps = {1} if task == "CAL" else {"N", "E", "S", "W"}
-    for row in _rows(db, "segment"):
-        if row["planId"] not in plans or row["status"] != "complete":
-            continue
-        key = (row["planId"], row["pointId"], 1 if task == "CAL" else row["orientation"])
-        previous = selected.get(key)
-        order = (row["part"] if task == "CAL" else 0, row["startedAtEpoch"])
-        if previous is None or order < (previous["part"] if task == "CAL" else 0, previous["startedAtEpoch"]):
-            selected[key] = row
+    rows = list(_rows(db, "segment"))
+    for plan in plans.values():
+        for row in _plan_segment_rows(plan, rows):
+            if row["status"] != "complete":
+                continue
+            key = (row["planId"], row["pointId"], 1 if task == "CAL" else row["orientation"])
+            previous = selected.get(key)
+            order = (row["part"] if task == "CAL" else 0, row["startedAtEpoch"])
+            if previous is None or order < (previous["part"] if task == "CAL" else 0, previous["startedAtEpoch"]):
+                selected[key] = row
     missing = []
     for plan_id, plan in plans.items():
         for point in plan["points"]:
@@ -710,13 +782,13 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
     """用同一段原始 RSSI 对比 B / C / C-dir / C-oracle / advanced 五组定位结果。
 
     - B：冻结配置的 B 参数（三点解算）；
-    - C：冻结指纹库池化命中，未命中回退 B；
+    - C：按冻结指纹模式匹配，未命中回退 B；
     - C-dir：按地图系 heading 选最近扇区匹配（heading 缺失时与 C 等价）；
     - C-oracle：四扇区取最佳 RMSE 的离线上界，不参与方案排名；
     - B-cal/C-cal：逐信标 bias/σ 注入三点解算的对比臂（标定文件不可用时不出该臂），
       T6 静态误差对比据此判定是否给 C 臂正式开启该能力；
     - advanced：实验臂固定 P0-1+P0-2（重放按检查点独立，P0-2 不改变结果），
-      逐信标标定按冻结配置 `perBeaconCalib.mode` 决定是否叠加。
+      逐信标标定使用冻结配置内的参数快照。
     """
     vectors = defaultdict(list)
     for sample in samples:
@@ -742,10 +814,12 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
                 pkg=package, observations=observations, floor_hint=None,
                 params=frozen_location_params(config, "B"),
                 beacon_bias_db=per_bias or None, beacon_sigma_db=per_sigma or None)
-    per_beacon_mode = str((config.get("perBeaconCalib") or {}).get("mode") or "off")
+    frozen_radio = frozen_radio_calibration(config)
+    directional = frozen_fingerprint_directional(config)
     suspended = set(exclude_fp_ids) if exclude_fp_ids else None
     hit, reason, diagnostics = fingerprint_library.query_with_diagnostics(
-        db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended)
+        db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended,
+        directional=directional, heading_deg=heading_deg)
     dir_hit = dir_reason = dir_diagnostics = None
     if heading_deg is not None:
         dir_hit, dir_reason, dir_diagnostics = fingerprint_library.query_with_diagnostics(
@@ -761,7 +835,7 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
     )
     # 与 C 臂同口径：重放时排除测试点附近的指纹点，避免各臂评估不公平。
     # advanced 的指纹部分按冻结配置记录的模式取向量（启用方向模式时同步切换）。
-    fingerprint_mode = str((config.get("fingerprint") or {}).get("mode") or "pooled")
+    fingerprint_mode = "directional" if directional else "pooled"
     fingerprint_rows = [
         row for row in load_fingerprint_rows(
             db, site_id=SITE, floor_id=floor_hint, version=config["C"]["libraryVersion"],
@@ -777,11 +851,11 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
         params=frozen_location_params(config, "B"),
         # 检查点独立重放，不跨点携带时序状态；实验臂定义与在线 advanced 一致。
         options=AdvancedOptions(p01_knn=True, p02_temporal=False,
-                                per_beacon_calib=per_beacon_mode == "on"),
+                                per_beacon_calib=frozen_radio is not None),
         db=db,
         site_id=SITE,
         fingerprint_rows=fingerprint_rows,
-        radio_calibration=calibration if per_beacon_mode == "on" else None,
+        radio_calibration=frozen_radio,
     )
 
     comparison = {}
@@ -825,7 +899,7 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
             "p02Temporal": False,
             "p03Calib": False,
             "p1FixedZ": False,
-            "perBeaconCalib": per_beacon_mode == "on",
+            "perBeaconCalib": frozen_radio is not None,
         },
     })
     return comparison

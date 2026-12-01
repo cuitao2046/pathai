@@ -531,7 +531,7 @@ def build_floor_grid(geo_floor, floor_no, origin, beacons, route_corridors, sim_
             u, v = _snap(origin, x, y)
             cands.append({
                 "x": x, "y": y, "u": u, "v": v,
-                "region": "normal", "priority": 4, "source": "area_1m", "tier": 2,
+                "region": "normal", "priority": 4, "source": "area_1m", "tier": 1,
                 "triggers": [],
             })
 

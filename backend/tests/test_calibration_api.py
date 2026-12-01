@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from pathai_backend import calibration_service as svc
 from pathai_backend.app import create_app
-from pathai_backend.database import get_engine
+from pathai_backend.database import get_engine, session_scope
 from pathai_backend.grid_recompute import GridRecomputeResult
 from pathai_backend.models import Base
 
@@ -433,10 +433,15 @@ def test_static_fit_lands_before_grid(cal_client, monkeypatch):
     assert blocked.status_code == 409, blocked.text
     assert blocked.json()["error"]["code"] == "GRID_NOT_READY"
 
+    with session_scope() as db:
+        svc._mark_grid_failed(db, run_id, "grid_timeout", "background timeout")
+    assert cal_client.get(f"/api/v1/calibration/runs/{run_id}").json()["gridState"] == "failed"
     gate.set()
     ready = _wait_grid_ready(cal_client, run_id)
     assert ready["result"]["gridPreview"]["pointCount"] == 10
     assert ready["gridError"] is None
+    with session_scope() as db:
+        svc._mark_grid_failed(db, run_id, "grid_timeout", "late timeout")
     applied = cal_client.post(
         f"/api/v1/calibration/runs/{run_id}/apply",
         json={"confirm": True, "expectParamVersion": None},

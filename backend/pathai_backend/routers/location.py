@@ -43,7 +43,13 @@ from pathai_backend.observation_time import (
     observation_age_s,
 )
 from pathai_backend.routers.map import get_map_repository
-from pathai_backend.routers.field import SITE as FIELD_SITE, frozen_config, frozen_location_params
+from pathai_backend.routers.field import (
+    SITE as FIELD_SITE,
+    frozen_config,
+    frozen_fingerprint_directional,
+    frozen_location_params,
+    frozen_radio_calibration,
+)
 from pathai_backend.schemas.common import GeoPosition
 from pathai_backend.schemas.location import (
     FingerprintMatchInfo,
@@ -207,7 +213,8 @@ def estimate(
     # 未启用开关时完全不触达指纹库，行为与旧版一致。
     # 方向模式（默认关闭）：按客户端上报的地图系 heading 选最近扇区；
     # 开关关闭或 heading 缺失时保持池化匹配，行为逐字节不变。
-    directional = settings.location_fp_directional_enabled
+    directional = (frozen_fingerprint_directional(config) if config is not None
+                   else settings.location_fp_directional_enabled)
     heading_deg = None
     if body.imu is not None and body.imu.headingDeg is not None:
         heading_deg = float(body.imu.headingDeg) % 360.0
@@ -256,10 +263,12 @@ def estimate(
         # 冻结实验的 B/C 臂保持配置指定的算法，不进入优化链路。
         if experiment_advanced or (settings.location_advanced_enabled and config is None):
             if experiment_advanced:
+                radio_calibration = frozen_radio_calibration(config)
                 options = AdvancedOptions(
                     p01_knn=True,
                     p02_temporal=True,
-                    session_key=f"{user.subject_id}:{body.siteId}",
+                    session_key=f"{user.subject_id}:{body.siteId}:{config['configId']}",
+                    per_beacon_calib=radio_calibration is not None,
                 )
                 fingerprint_rows = load_fingerprint_rows(
                     db,
@@ -268,7 +277,6 @@ def estimate(
                     version=config["C"]["libraryVersion"],
                     orientation=fingerprint_orientation,
                 )
-                radio_calibration = None
             else:
                 options = AdvancedOptions.from_settings(
                     settings, session_key=f"{user.subject_id}:{body.siteId}"

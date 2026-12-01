@@ -414,7 +414,7 @@ def _snap_to_route(
             candidate = (sx, sy, hypot(x - sx, y - sy))
         if best is None or candidate[2] < best[2]:
             best = candidate
-    if best is not None and len(poly) == 1 and poly[0].floorId == floor_id:
+    if len(poly) == 1 and poly[0].floorId == floor_id:
         best = (poly[0].x, poly[0].y, hypot(x - poly[0].x, y - poly[0].y))
     if best is None or best[2] > SNAP_TO_ROUTE_MAX_M:
         return None
@@ -667,13 +667,13 @@ def nav_update(
         session.trusted_streak = 0
         effective = False
 
-    # 走廊投影：横向误差不可观，投影到路线折线后再用于到达/指令推进
+    # 走廊投影：横向误差不可观，投影到路线折线后用于指令推进，到达仍使用原始坐标
     snapped = _snap_to_route(route, loc.floorId, loc.x, loc.y) if effective else None
     gx, gy = (snapped[0], snapped[1]) if snapped is not None else (loc.x, loc.y)
     if effective:
         arrival = (
             loc.floorId == dest.floor_id
-            and hypot(gx - dest.x, gy - dest.y) <= arrival_radius_m
+            and hypot(loc.x - dest.x, loc.y - dest.y) <= arrival_radius_m
         )
     else:
         arrival = False
