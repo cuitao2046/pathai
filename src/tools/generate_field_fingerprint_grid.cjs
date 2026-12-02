@@ -237,12 +237,19 @@ function stairBlockCorridor(x,y){
 }
 const points=[];
 const junctionLobby=floor.geometry.rooms.find(r=>r.id==='F1-LB-0045');
-for(const p of grid.floors['1'].points){
+// 2026-12-02 现场确认可站立，补齐地图公共空间多边形之间的缺口。
+const confirmedGapId='FP-1-C025R073-J';
+const confirmedGapPoint={fpId:confirmedGapId,shortId:'C025R073-J',x:-61,y:-19,col:25,row:73,
+ collectablePlan10m:false,collectableGeo15m:false,collectableWithSim:false,
+ visible10m:0,visible15m:0,nearestBeaconM:null,strongestRssi:null};
+const candidates=[...grid.floors['1'].points];
+if(!candidates.some(p=>p.x===-61&&p.y===-19))candidates.push(confirmedGapPoint);
+for(const p of candidates){
  const {x,y}=p;
  const isBase2m=p.col%2===0&&p.row%2===0;
  const region=gridRegion(p.col,p.row);
  // RF 覆盖不再作为剔除条件：覆盖不足的点也进网格并在客户端灰显，由现场决定采不采。
- if(!publicCollectionArea(x,y))continue;
+ if(!publicCollectionArea(x,y)&&p.fpId!==confirmedGapId)continue;
  // 现场实验路线已调整为 TI-0072→TD-0014（约 26 m），T4 只保留路线两侧 2.5m 走廊内的点。
  if(distanceToRoute(x,y)>2.5&&!extraCorridor(x,y)&&!stairBlockCorridor(x,y))continue;
  if(testPoints.some(r=>Math.hypot(x-Number(r[7]),y-Number(r[8]))<.20))continue;
@@ -254,6 +261,7 @@ for(const p of grid.floors['1'].points){
  const doorRef=(a&&a.status==='door_wall')||(b&&b.status==='door_wall');
  const referenceReview=missingAxes.length>0||!!doorRef;
  const issues=[];
+ if(p.fpId===confirmedGapId)issues.push('现场确认可站立；地图几何缺口补点，RF 覆盖待实扫');
  if(clearance(x,y)<.5)issues.push('离墙净距不足 0.50 m');
  if(junctionLobby&&inside(x,y,junctionLobby.geometry.coordinates[0]))issues.push('公共门厅采集边界待确认');
  if(missingAxes.length)issues.push(`缺 ${missingAxes.join('/')} 轴墙面参照（N/A），现场确定定位方案`);
@@ -262,7 +270,7 @@ for(const p of grid.floors['1'].points){
  // collectable 只表达 RF 预估覆盖（决定默认高亮/灰显），不阻断现场采集与点选。
  const collectable=p.collectablePlan10m;
  points.push({
-  fpId:p.fpId,floorId:'1',x,y,regionType:region??'normal',shortId:p.shortId,
+  fpId:p.fpId,floorId:'1',x,y,regionType:p.fpId===confirmedGapId?'intersection':region??'normal',shortId:p.shortId,
   col:p.col,row:p.row,isBase2m,collectable,collectable15m:p.collectableGeo15m,
   collectableWithSim:p.collectableWithSim===true,simAddedBy:[],routeTags:distanceToRoute(x,y)<=2?['R1']:[],
   visible10m:p.visible10m,visible15m:p.visible15m,nearestBeaconM:p.nearestBeaconM,strongestRssi:p.strongestRssi,
@@ -286,7 +294,7 @@ const retainedCorridor=floor.geometry.rooms.find(r=>r.id==='F1-CR-0044');
 if(retainedCorridor?.geometry.type!=='Polygon')throw Error('Missing F1-CR-0044 corridor polygon');
 const [corridorOutline,...corridorHoles]=retainedCorridor.geometry.coordinates;
 const makeupIds=points.filter(p=>p.references.length===2&&(
- p.routeTags.includes('R1')||p.fpId==='FP-1-C032R078'||
+ p.routeTags.includes('R1')||p.fpId==='FP-1-C032R078'||p.fpId===confirmedGapId||
  (inside(p.x,p.y,corridorOutline)&&!corridorHoles.some(hole=>inside(p.x,p.y,hole)))
 )).map(p=>p.fpId);
 const makeupRows=[];
@@ -297,7 +305,7 @@ const output=[
  '',
  'type WallReference = { id: string; direction: string; distanceM: number; hitX: number; hitY: number };',
  'type WallProbe = Partial<WallReference> & { direction: string; status: string; doorId?: string };',
- "export const FIELD_GRID_VERSION = 't4-f1-20261129.5';",
+ "export const FIELD_GRID_VERSION = 't4-f1-20261202.1';",
  'export const FIELD_ROUTE_MAKEUP_POINT_IDS: ReadonlySet<string> = new Set([',
  ...makeupRows,
  ']);',
