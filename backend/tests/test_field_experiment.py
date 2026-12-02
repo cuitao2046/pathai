@@ -87,6 +87,27 @@ def test_approval_queue_idempotency_and_export(client, auth_headers):
         assert b"FP-1-C01" in exported.read("ground_truth.csv")
 
 
+def test_field_plan_read_logs_correlated_stages(client, auth_headers, caplog):
+    assert client.post("/api/v1/field/plans", headers=auth_headers, json=plan()).status_code == 200
+    assert client.post("/api/v1/field/segments", headers=auth_headers, json=segment()).status_code == 200
+    trace = "fp-test-123"
+    response = client.get(f"/api/v1/field/plans?day={DAY}",
+                          headers={**auth_headers, "X-Field-Trace-Id": trace})
+    assert response.status_code == 200
+    request_id = response.headers["X-Request-Id"]
+    messages = [r.getMessage() for r in caplog.records if f"trace={trace}" in r.getMessage()]
+    assert [line.split()[0] for line in messages] == [
+        "field_plans_ingress", "field_plans_handler_start", "field_plans_handler_done", "field_plans_response_ready",
+    ]
+    assert all(f"request_id={request_id}" in line for line in messages)
+    assert '"plan_db_ms"' in messages[2] and '"segment_decode_ms"' in messages[2]
+    assert '"returned_progress":1' in messages[2]
+    assert "payload_bytes=" in messages[3]
+    client.get(f"/api/v1/field/plans?day={DAY}",
+               headers={**auth_headers, "X-Field-Trace-Id": "invalid trace value"})
+    assert "invalid trace value" not in caplog.text
+
+
 def test_shorter_fingerprint_window_keeps_sample_and_beacon_requirements(client, app, auth_headers):
     url = "/api/v1/field/segments"
     assert client.post("/api/v1/field/plans", headers=auth_headers, json=plan()).status_code == 200

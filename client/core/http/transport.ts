@@ -9,6 +9,12 @@ import { ApiClientError } from './errors';
 
 const log = createLogger('http');
 
+export const FIELD_PLAN_TRACE_HEADER = 'X-Field-Trace-Id';
+
+function profileDuration(start: number | undefined, end: number | undefined): number | null {
+  return typeof start === 'number' && typeof end === 'number' && start > 0 && end >= start ? end - start : null;
+}
+
 export interface TransportResponse<T = unknown> {
   statusCode: number;
   header: Record<string, string>;
@@ -43,7 +49,10 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
     // 不记录 header，避免敏感信息进日志。
     const startedAt = Date.now();
     const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
-    wx.request({
+    const trace = getHeader(opts.header ?? {}, FIELD_PLAN_TRACE_HEADER);
+    let headersAt: number | null = null;
+    if (trace) log.info(`field plans trace=${trace} wx_request_start timeoutMs=${timeoutMs}`);
+    const task = wx.request({
       url: opts.url,
       method: opts.method,
       data: opts.data,
@@ -52,6 +61,20 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
       responseType: opts.responseType,
       dataType: opts.dataType,
       success: (res) => {
+        if (trace) {
+          const profile = res.profile;
+          const finishedAt = Date.now();
+          log.info(`field plans trace=${trace} wx_request_success ${JSON.stringify({
+            requestId: getHeader(res.header ?? {}, 'X-Request-Id'), status: res.statusCode,
+            totalMs: finishedAt - startedAt, headersMs: headersAt === null ? null : headersAt - startedAt,
+            afterHeadersMs: headersAt === null ? null : finishedAt - headersAt,
+            queueMs: profileDuration(profile?.queueStart, profile?.queueEnd),
+            connectMs: profileDuration(profile?.connectStart, profile?.connectEnd),
+            firstByteMs: profileDuration(profile?.requestStart, profile?.responseStart),
+            downloadMs: profileDuration(profile?.responseStart, profile?.responseEnd),
+            receivedBytes: profile?.receivedBytedCount ?? null,
+          })}`);
+        }
         log.info(`${opts.method} ${opts.url} → ${res.statusCode} ${Date.now() - startedAt}ms`);
         resolve({
           statusCode: res.statusCode,
@@ -69,6 +92,10 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
             errMsg,
           );
         const timedOut = !connectFailed && errMsg.includes('timeout');
+        if (trace) log.warn(`field plans trace=${trace} wx_request_failed ${JSON.stringify({
+          totalMs: Date.now() - startedAt, headersMs: headersAt === null ? null : headersAt - startedAt,
+          code: connectFailed ? 'CONNECT_FAILED' : timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        })}`);
         log.warn(
           `${opts.method} ${opts.url} 失败 ${Date.now() - startedAt}ms/${
             timeoutMs
@@ -83,5 +110,11 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
         );
       },
     } as WechatMiniprogram.RequestOption);
+    if (trace) task?.onHeadersReceived?.(({ header }) => {
+      headersAt = Date.now();
+      log.info(`field plans trace=${trace} wx_headers ${JSON.stringify({
+        elapsedMs: headersAt - startedAt, requestId: getHeader(header ?? {}, 'X-Request-Id'),
+      })}`);
+    });
   });
 }

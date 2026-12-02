@@ -7,6 +7,7 @@
 import { ApiClient, createHttpStack } from '../core/http/api-client';
 import { ApiClientError } from '../core/http/errors';
 import { describeError } from '../core/http/error-messages';
+import { FIELD_PLAN_TRACE_HEADER } from '../core/http/transport';
 import type { WxRequestOptionsStub } from './setup-wx';
 import { wxStub } from './setup-wx';
 
@@ -31,6 +32,25 @@ test('业务 403 不触发地址失效或恢复', async () => {
   wxStub.__requestResponder = options => options.success({ statusCode: 403, data: { error: { code: 'FORBIDDEN', message: 'no' } } });
   await expect(client.request({ method: 'GET', path: '/read' })).rejects.toMatchObject({ statusCode: 403 });
   expect(failed).not.toHaveBeenCalled();
+});
+
+test('T4 清单请求超时按同一 trace 记录且只发一次', async () => {
+  const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    wxStub.__requestResponder = (options) => options.fail({ errMsg: 'request:fail timeout' });
+    const client = new ApiClient(BASE);
+    const trace = 'fp-test-123';
+    await expect(client.request({ method: 'GET', path: '/api/v1/field/plans?day=2026-12-02',
+      headers: { [FIELD_PLAN_TRACE_HEADER]: trace } })).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
+    expect(wxStub.__requestLog).toHaveLength(1);
+    expect(wxStub.__requestLog[0].header?.[FIELD_PLAN_TRACE_HEADER]).toBe(trace);
+    expect(info).toHaveBeenCalledWith('[http]', expect.stringContaining(`trace=${trace} wx_request_start`));
+    expect(warn).toHaveBeenCalledWith('[http]', expect.stringContaining(`trace=${trace} wx_request_failed`));
+  } finally {
+    info.mockRestore();
+    warn.mockRestore();
+  }
 });
 
 function respondWith(handler: (options: WxRequestOptionsStub) => void): void {

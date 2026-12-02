@@ -1,4 +1,7 @@
 import { appContext } from '../../../services/app-context';
+import { ApiClientError } from '../../../core/http/errors';
+import { FIELD_PLAN_TRACE_HEADER } from '../../../core/http/transport';
+import { createLogger } from '../../../utils/logger';
 import { applyHeadingOffset, HeadingSource } from '../../../core/a11y/heading-source';
 import { createBeaconSource } from '../../../core/ble/beacon-source-factory';
 import type { BeaconSourceLike } from '../../../core/ble/beacon-source';
@@ -25,6 +28,7 @@ import { missingSurveyBaselines, nextSurveyVersion, surveyCoordinates, surveyOff
 
 /** 巡检地图雷达波纹动画节拍：与导航地图页同口径（80ms ≈ 12.5fps，省电流畅）。 */
 const INSPECTION_RADAR_FRAME_MS = 80;
+const log = createLogger('field-plans');
 
 const TABS = [
   { id: 2, label: '真值登记' },
@@ -320,27 +324,44 @@ Page({
     }
   },
 
-  async loadPlans(): Promise<void> {
+  async loadPlans(published?: { batch: string; requestId: string | null }): Promise<void> {
     const day = this.data.day;
+    const trace = `fp-${fieldId()}`;
+    const startedAt = Date.now();
+    log.info(`trace=${trace} load_start ${JSON.stringify({ day, mapVersion: this.mapVersion,
+      source: published ? 'after_publish' : 'page_refresh', published })}`);
     const cacheKey = `field:active-plans:${this.owner}:${day}`;
     const cached = (wx.getStorageSync(cacheKey) || {}) as { plans?: FieldPlan[]; progress?: SegmentSummary[] };
     let plans = cached.plans ?? [];
     let progress = cached.progress ?? [];
+    const cacheReadMs = Date.now() - startedAt;
+    let source = 'cache';
     try {
+      const requestAt = Date.now();
+      log.info(`trace=${trace} api_call elapsedMs=${requestAt - startedAt} cacheReadMs=${cacheReadMs}`);
       const response = await appContext.http.client.request<{ plans: FieldPlan[]; progress: SegmentSummary[] }>({
         method: 'GET', path: `/api/v1/field/plans?day=${day}`,
+        headers: { [FIELD_PLAN_TRACE_HEADER]: trace },
       });
+      log.info(`trace=${trace} api_result requestId=${response.requestId} requestMs=${Date.now() - requestAt}`);
       if (!response.data) throw new Error('未返回生效的任务清单');
       plans = response.data.plans;
       progress = response.data.progress;
+      source = 'server';
+      const cacheAt = Date.now();
       wx.setStorageSync(cacheKey, { plans, progress });
-    } catch {
+      log.info(`trace=${trace} cache_write elapsedMs=${Date.now() - cacheAt} plans=${plans.length} progress=${progress.length}`);
+    } catch (error) {
+      log.warn(`trace=${trace} load_failed elapsedMs=${Date.now() - startedAt} code=${error instanceof ApiClientError ? error.code : 'LOCAL_ERROR'}`);
       if (this.data.day === day) this.setData({ issue: '未能刷新清单，使用本机已缓存的版本' });
     }
     if (this.disposed || this.data.day !== day) return;
     this.remoteProgress = progress;
+    const applyAt = Date.now();
+    const applied = () => log.info(`trace=${trace} page_data_applied source=${source} applyMs=${Date.now() - applyAt} totalMs=${Date.now() - startedAt}`);
     this.setData({ plans }, () => {
-      if (this.data.tab === 0) this.refreshPlan();
+      if (this.data.tab === 0) this.refreshPlan(0, applied);
+      else applied();
     });
     void this.loadConfigurations();
     void this.loadMakeup();
@@ -652,7 +673,7 @@ Page({
     }
     ctx.restore();
   },
-  refreshPlan(index = 0): void {
+  refreshPlan(index = 0, onApplied?: () => void): void {
     const plans = this.matchingPlans();
     const planIndex = plans[index] ? index : plans.length > 0 ? 0 : -1;
     const plan = this.data.trial ? null : plans[planIndex];
@@ -663,6 +684,7 @@ Page({
       this.refreshProgress(true);
       this.syncPointMap();
       void this.loadCalibrationPlan(plan?.task === 'CAL' ? plan.planId : '');
+      onApplied?.();
     });
   },
 
@@ -1443,7 +1465,7 @@ Page({
       wx.removeStorageSync(retryKey);
       const outcome = response.data.unchanged ? '真值无调整，继续沿用正式清单' : '正式清单已发布';
       this.setData({ issue: `${outcome} · 批次 ${response.data.batch}${skippedText}` });
-      void this.loadPlans();
+      void this.loadPlans({ batch: response.data.batch, requestId: response.requestId });
     } catch (error) { this.setData({ issue: message(error) }); }
     finally { this.setData({ busy: false }); }
   },

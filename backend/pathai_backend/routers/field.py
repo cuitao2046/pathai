@@ -7,6 +7,7 @@ from dataclasses import asdict
 from hashlib import sha256
 import io
 import json
+import logging
 from math import hypot, isinf
 import statistics
 import time
@@ -41,6 +42,8 @@ from pathai_backend.models import (
 )
 from pathai_backend.routers.calibration import _rate_limit, require_private_network
 from pathai_backend.schemas.location import BeaconObservation
+
+logger = logging.getLogger(__name__)
 
 def require_field_user(
     request: Request,
@@ -249,10 +252,21 @@ def _write(db: Session, request: Request, kind: str, key: str, payload: dict) ->
     return {"recordId": key, "duplicate": False}
 
 
-def _rows(db: Session, kind: str):
-    for row in db.scalars(select(FieldRecord).where(FieldRecord.kind == kind)
-                          .order_by(FieldRecord.record_id)):
-        yield {**json.loads(row.payload), "operatorUserId": row.operator}
+def _rows(db: Session, kind: str, timings: dict[str, int | float] | None = None):
+    statement = select(FieldRecord).where(FieldRecord.kind == kind).order_by(FieldRecord.record_id)
+    if timings is None:
+        for row in db.scalars(statement):
+            yield {**json.loads(row.payload), "operatorUserId": row.operator}
+        return
+
+    started = time.perf_counter()
+    records = db.scalars(statement).all()
+    query_end = time.perf_counter()
+    decoded = [{**json.loads(row.payload), "operatorUserId": row.operator} for row in records]
+    timings[f"{kind}_db_ms"] = round((query_end - started) * 1000, 1)
+    timings[f"{kind}_decode_ms"] = round((time.perf_counter() - query_end) * 1000, 1)
+    timings[f"{kind}_rows"] = len(records)
+    yield from decoded
 
 
 def frozen_config(db: Session, config_id: str, map_version: str) -> dict:
@@ -306,9 +320,11 @@ def _plan_revision(plan: dict) -> tuple[str, int, str]:
     return plan["day"], sequence, plan["planId"]
 
 
-def _active_plans(db: Session, day: str) -> dict[tuple[str, str], dict]:
+def _active_plans(
+    db: Session, day: str, timings: dict[str, int | float] | None = None,
+) -> dict[tuple[str, str], dict]:
     active = {}
-    for plan in _rows(db, "plan"):
+    for plan in _rows(db, "plan", timings):
         if plan["day"] > day:
             continue
         key = plan["task"], plan["mapVersion"]
@@ -357,18 +373,39 @@ def _reused_fingerprint_segments(
 
 
 @router.get("/field/plans")
-def plans(day: date, db: Session = Depends(get_db_session)):
+def plans(day: date, request: Request, db: Session = Depends(get_db_session)):
+    started = time.perf_counter()
     day_key = day.isoformat()
-    scheduled = list(_active_plans(db, day_key).values())
+    trace = getattr(request.state, "field_plan_trace", None)
+    timings: dict[str, int | float] | None = {} if trace else None
+    if trace:
+        logger.info(
+            "field_plans_handler_start trace=%s request_id=%s day=%s before_handler_ms=%.1f",
+            trace, request.state.request_id, day_key, (started - request.state.field_plan_ingress_at) * 1000,
+        )
+    scheduled = list(_active_plans(db, day_key, timings).values())
+    selection_end = time.perf_counter()
     fields = ("segmentId", "runId", "planId", "task", "batch", "pointId", "orientation",
               "part", "status", "startedAtEpoch", "mapVersion")
     progress = []
-    rows = list(_rows(db, "segment"))
+    rows = list(_rows(db, "segment", timings))
+    match_at = time.perf_counter()
     for plan in scheduled:
         for row in _plan_segment_rows(plan, rows):
-            started = _segment_day(row["startedAtEpoch"])
-            if started == day_key or (started < day_key and row["task"] in ("CAL", "FP")):
+            segment_day = _segment_day(row["startedAtEpoch"])
+            if segment_day == day_key or (segment_day < day_key and row["task"] in ("CAL", "FP")):
                 progress.append({key: row[key] for key in fields})
+    if timings is not None:
+        ended = time.perf_counter()
+        request.state.field_plan_handler_end = ended
+        logger.info(
+            "field_plans_handler_done trace=%s request_id=%s %s", trace, request.state.request_id,
+            json.dumps({**timings, "select_plans_ms": round((selection_end - started) * 1000, 1),
+                        "match_progress_ms": round((ended - match_at) * 1000, 1),
+                        "handler_ms": round((ended - started) * 1000, 1),
+                        "active_plans": len(scheduled), "returned_progress": len(progress)},
+                       separators=(",", ":")),
+        )
     return {"plans": scheduled, "progress": progress}
 
 
