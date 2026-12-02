@@ -10,8 +10,9 @@ test('T4 keeps route priorities and the additional F1-CR-0044 points', () => {
   expect(points.every((point) => point.references.length === 2)).toBe(true);
   expect(points.filter((point) => point.routeTags.includes('R1'))).toHaveLength(72);
   const extra = points.filter((point) => !point.routeTags.includes('R1'));
-  expect(extra).toHaveLength(27); // 24 missing plus 3 already collected in the source batch.
+  expect(extra).toHaveLength(28); // 24 missing plus 3 already collected in the source batch.
   expect(FIELD_ROUTE_MAKEUP_POINT_IDS.has('FP-1-C029R078-S')).toBe(true);
+  expect(FIELD_ROUTE_MAKEUP_POINT_IDS.has('FP-1-C032R078')).toBe(true);
   expect(FIELD_ROUTE_MAKEUP_POINT_IDS.has('FP-1-C028R071-J')).toBe(false);
 });
 

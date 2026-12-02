@@ -286,7 +286,7 @@ const retainedCorridor=floor.geometry.rooms.find(r=>r.id==='F1-CR-0044');
 if(retainedCorridor?.geometry.type!=='Polygon')throw Error('Missing F1-CR-0044 corridor polygon');
 const [corridorOutline,...corridorHoles]=retainedCorridor.geometry.coordinates;
 const makeupIds=points.filter(p=>p.references.length===2&&(
- p.routeTags.includes('R1')||
+ p.routeTags.includes('R1')||p.fpId==='FP-1-C032R078'||
  (inside(p.x,p.y,corridorOutline)&&!corridorHoles.some(hole=>inside(p.x,p.y,hole)))
 )).map(p=>p.fpId);
 const makeupRows=[];
