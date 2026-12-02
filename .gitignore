@@ -76,6 +76,7 @@ src/adjcent/
 
 # 本地草稿与调试产物（不入版本库）
 .trae/
+/.obsidian/
 backend/out_*.txt
 src/fix/
 src/optimize/
