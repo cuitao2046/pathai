@@ -4,6 +4,28 @@ import type { FpGridPoint } from './fingerprint_grid';
 type WallReference = { id: string; direction: string; distanceM: number; hitX: number; hitY: number };
 type WallProbe = Partial<WallReference> & { direction: string; status: string; doorId?: string };
 export const FIELD_GRID_VERSION = 't4-f1-20261129.5';
+export const FIELD_ROUTE_MAKEUP_POINT_IDS: ReadonlySet<string> = new Set([
+  "FP-1-C010R069-D", "FP-1-C010R070", "FP-1-C011R070-J", "FP-1-C018R070", "FP-1-C019R070-J",
+  "FP-1-C020R070", "FP-1-C025R070-J", "FP-1-C026R070", "FP-1-C008R071-J", "FP-1-C009R071-J",
+  "FP-1-C010R071-J", "FP-1-C011R071-J", "FP-1-C012R071-J", "FP-1-C013R071-J", "FP-1-C014R071-J",
+  "FP-1-C015R071-D", "FP-1-C016R071-J", "FP-1-C017R071-J", "FP-1-C018R071-J", "FP-1-C019R071-J",
+  "FP-1-C020R071-J", "FP-1-C021R071-J", "FP-1-C022R071-J", "FP-1-C023R071-D", "FP-1-C024R071-J",
+  "FP-1-C025R071-J", "FP-1-C026R071-J", "FP-1-C027R071-J", "FP-1-C008R072", "FP-1-C009R072-J",
+  "FP-1-C010R072", "FP-1-C011R072-J", "FP-1-C012R072", "FP-1-C013R072-J", "FP-1-C014R072",
+  "FP-1-C015R072-D", "FP-1-C016R072", "FP-1-C017R072-J", "FP-1-C018R072", "FP-1-C019R072-J",
+  "FP-1-C020R072", "FP-1-C021R072-J", "FP-1-C022R072", "FP-1-C023R072-D", "FP-1-C024R072",
+  "FP-1-C025R072-J", "FP-1-C026R072", "FP-1-C027R072-J", "FP-1-C012R073-J", "FP-1-C026R073-J",
+  "FP-1-C025R074-J", "FP-1-C026R074", "FP-1-C025R075-J", "FP-1-C026R075-J", "FP-1-C025R076-J",
+  "FP-1-C026R076", "FP-1-C025R077-J", "FP-1-C026R077-J", "FP-1-C023R078-J", "FP-1-C024R078",
+  "FP-1-C025R078-J", "FP-1-C026R078", "FP-1-C027R078-J", "FP-1-C028R078", "FP-1-C029R078-S",
+  "FP-1-C030R078", "FP-1-C031R078-S", "FP-1-C023R079-S", "FP-1-C024R079-J", "FP-1-C025R079-J",
+  "FP-1-C026R079-J", "FP-1-C027R079-J", "FP-1-C028R079-J", "FP-1-C029R079", "FP-1-C030R079",
+  "FP-1-C031R079", "FP-1-C032R079", "FP-1-C024R080", "FP-1-C025R080-J", "FP-1-C026R080",
+  "FP-1-C027R080-J", "FP-1-C028R080", "FP-1-C029R080-D", "FP-1-C030R080", "FP-1-C031R080",
+  "FP-1-C032R080", "FP-1-C024R081-J", "FP-1-C025R081-J", "FP-1-C026R081-J", "FP-1-C027R081-J",
+  "FP-1-C028R081-J", "FP-1-C029R081-D", "FP-1-C030R081-D", "FP-1-C031R081", "FP-1-C032R081",
+  "FP-1-C033R081", "FP-1-C024R082", "FP-1-C025R082-J", "FP-1-C026R082",
+]);
 export const FIELD_FINGERPRINT_GRID: Array<FpGridPoint & { references: WallReference[]; wallProbes: WallProbe[]; placementIssue?: string; referenceReview?: boolean }> = [
   {"fpId":"FP-1-C010R069-D","floorId":"1","x":-76,"y":-23,"regionType":"doorway","shortId":"C010R069-D","col":10,"row":69,"isBase2m":false,"collectable":false,"collectable15m":true,"collectableWithSim":false,"simAddedBy":[],"routeTags":["R1"],"visible10m":1,"visible15m":8,"nearestBeaconM":3.038,"strongestRssi":-72.1,"references":[{"id":"F1-W-0272","direction":"+X","distanceM":0.41,"hitX":-75.591,"hitY":-23},{"id":"F1-W-0024","direction":"+Y","distanceM":3.51,"hitX":-76,"hitY":-19.495}],"wallProbes":[{"direction":"+X","status":"usable","id":"F1-W-0272","distanceM":0.41,"hitX":-75.591,"hitY":-23},{"direction":"-X","status":"usable","id":"F1-W-1158","distanceM":0.54,"hitX":-76.54,"hitY":-23},{"direction":"+Y","status":"usable","id":"F1-W-0024","distanceM":3.51,"hitX":-76,"hitY":-19.495},{"direction":"-Y","status":"door_blocked","doorId":"F1-D-0014"}],"placementIssue":"离墙净距不足 0.50 m"},
   {"fpId":"FP-1-C018R069-D","floorId":"1","x":-68,"y":-23,"regionType":"doorway","shortId":"C018R069-D","col":18,"row":69,"isBase2m":false,"collectable":true,"collectable15m":true,"collectableWithSim":true,"simAddedBy":[],"routeTags":[],"visible10m":3,"visible15m":13,"nearestBeaconM":2.948,"strongestRssi":-72.9,"references":[{"id":"F1-W-0800","direction":"-X","distanceM":0.19,"hitX":-68.189,"hitY":-23},{"id":"F1-W-0025","direction":"+Y","distanceM":3.51,"hitX":-68,"hitY":-19.495}],"wallProbes":[{"direction":"+X","status":"usable","id":"F1-W-0273","distanceM":0.81,"hitX":-67.193,"hitY":-23},{"direction":"-X","status":"usable","id":"F1-W-0800","distanceM":0.19,"hitX":-68.189,"hitY":-23},{"direction":"+Y","status":"usable","id":"F1-W-0025","distanceM":3.51,"hitX":-68,"hitY":-19.495},{"direction":"-Y","status":"door_blocked","doorId":"F1-D-0016"}],"placementIssue":"离墙净距不足 0.50 m"},

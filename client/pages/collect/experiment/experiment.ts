@@ -19,7 +19,7 @@ import {
 } from '../../../core/collection/field-experiment';
 import { armFieldNavigation, takeFieldNavigation } from '../../../services/field-navigation';
 import { expandFieldSurveyPoints, FIELD_SURVEY_POINTS } from '../../../data/field-survey-points';
-import { FIELD_FINGERPRINT_GRID } from '../../../data/field-fingerprint-grid';
+import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../../../data/field-fingerprint-grid';
 import { missingSurveyBaselines, nextSurveyVersion, surveyCoordinates, surveyOffset, surveyReferences, surveyRouteWallOffset, type SurveyReference } from
   '../../../core/collection/survey-coordinates';
 
@@ -1393,7 +1393,7 @@ Page({
         return;
       }
       const included = routeMakeup ? this.surveyPoints.filter((point) =>
-        sampled.has(point.pointId) || FIELD_GRID_BY_ID.get(point.pointId)?.routeTags.includes('R1'),
+        sampled.has(point.pointId) || FIELD_ROUTE_MAKEUP_POINT_IDS.has(point.pointId),
       ) : this.surveyPoints;
       const includedIds = new Set(included.map((point) => point.pointId));
       const records = this.surveyRecords();

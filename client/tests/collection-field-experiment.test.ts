@@ -1,7 +1,19 @@
 import {
   FieldOutbox, checkpointCount, fieldSteps, fingerprintWindow, rotatedFieldMethod, type FieldSegment,
 } from '../core/collection/field-experiment';
+import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../data/field-fingerprint-grid';
 import { FieldNavigationRecorder, type ArmedNavigation } from '../services/field-navigation';
+
+
+test('T4 keeps route priorities and the additional F1-CR-0044 points', () => {
+  const points = FIELD_FINGERPRINT_GRID.filter((point) => FIELD_ROUTE_MAKEUP_POINT_IDS.has(point.fpId));
+  expect(points.every((point) => point.references.length === 2)).toBe(true);
+  expect(points.filter((point) => point.routeTags.includes('R1'))).toHaveLength(72);
+  const extra = points.filter((point) => !point.routeTags.includes('R1'));
+  expect(extra).toHaveLength(27); // 24 missing plus 3 already collected in the source batch.
+  expect(FIELD_ROUTE_MAKEUP_POINT_IDS.has('FP-1-C029R078-S')).toBe(true);
+  expect(FIELD_ROUTE_MAKEUP_POINT_IDS.has('FP-1-C028R071-J')).toBe(false);
+});
 
 jest.mock('../services/app-context', () => ({ appContext: {} }));
 
