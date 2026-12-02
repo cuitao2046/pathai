@@ -685,16 +685,148 @@ function togglePathMode() {
   var btn = document.getElementById('btn-path-mode');
   if (btn) btn.classList.toggle('active', pathMode);
   var hint = document.getElementById('path-hint');
+  wrapper.style.cursor = pathMode ? 'crosshair' : '';
   if (pathMode) {
     ensureLayer('topo_node', true);
     ensureLayer('topo_edge', true);
-    if (hint) hint.textContent = '请点击起点拓扑节点…';
+    if (hint) hint.textContent = '请在图上点击起点（任意位置，自动吸附路网）…';
     pathStart = pathEnd = null;
+    removeFreeNodes();
     clearPathVisual();
     resetRoutePanel();
   } else {
-    if (hint) hint.textContent = '开启后依次点击两个拓扑节点（起点→终点）';
+    removeFreeNodes();
+    if (hint) hint.textContent = '开启后点击起点、终点（可点拓扑节点，也可点图中任意位置）';
   }
+}
+
+// ---- 自由起终点：点击任意位置，吸附到最近拓扑边，插入虚拟节点入图 ----
+// 虚拟节点 id 以 FREE- 开头：type='free' 不在 MID_TYPES 白名单内，天然禁止作为
+// 中间节点，只可作起终点；两条接入边按几何比例计边权（米），与图上折线一致。
+var FREE_NODE_PREFIX = 'FREE-';
+var freeSeq = 0;
+var FREE_SNAP_MAX_M = 8;      // 吸附距离上限（米）：点击离路网过远视为无效
+var FREE_NODE_NEAR_M = 0.3;   // 点击落在既有节点附近时直接选该节点（保留旧行为）
+// 拖拽/缩放误触判定位移阈值（px）：mousedown 与 click 间距超过即忽略
+var _pathDownPos = null;
+wrapper.addEventListener('mousedown', function(e) {
+  _pathDownPos = { x: e.clientX, y: e.clientY };
+});
+
+function removeFreeNodes() {
+  if (!PATH_GRAPH) return;
+  Object.keys(PATH_GRAPH.nodes).forEach(function(id) {
+    if (id.indexOf(FREE_NODE_PREFIX) === 0) delete PATH_GRAPH.nodes[id];
+  });
+  for (var k = PATH_GRAPH.edges.length - 1; k >= 0; k--) {
+    var eid = String(PATH_GRAPH.edges[k].id || '');
+    if (eid.indexOf(FREE_NODE_PREFIX) === 0) PATH_GRAPH.edges.splice(k, 1);
+  }
+}
+
+function svgToFloork(sy) {
+  if (!window.GEOX || !window.GEOX.perFloor) return null;
+  var i = Math.min(GEOX.nFloors - 1, Math.max(0, Math.floor(sy / GEOX.perFloor)));
+  return parseInt(GEOX.floorKeys[i], 10);
+}
+
+// 最近拓扑边（同层、非跨层、非穿墙）：返回投影距离（米）与投影点
+function nearestEdgeOnFloor(fk, sx, sy) {
+  var mPerPx = (window.GEOX && GEOX.scale) ? 1 / GEOX.scale : 1 / 7.0;
+  var best = null;
+  (PATH_GRAPH.edges || []).forEach(function(e) {
+    if (e.crossFloor || e.wallCrossing) return;
+    var a = PATH_GRAPH.nodes[e.from], b = PATH_GRAPH.nodes[e.to];
+    if (!a || !b || a.floor !== fk || b.floor !== fk) return;
+    var dx = b.x - a.x, dy = b.y - a.y;
+    var len2 = dx * dx + dy * dy;
+    var t = len2 > 0 ? ((sx - a.x) * dx + (sy - a.y) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var px = a.x + t * dx, py = a.y + t * dy;
+    var d = Math.hypot(sx - px, sy - py) * mPerPx;
+    if (!best || d < best.d) best = { d: d, a: a, b: b, px: px, py: py };
+  });
+  return best;
+}
+
+function pickFreePoint(e) {
+  if (!PATH_GRAPH || typeof clientToSvg !== 'function') return false;
+  var p = clientToSvg(e.clientX, e.clientY);
+  var fk = svgToFloork(p.y);
+  if (fk == null || isNaN(fk)) return false;
+  var near = nearestEdgeOnFloor(fk, p.x, p.y);
+  var hint = document.getElementById('path-hint');
+  if (!near || near.d > FREE_SNAP_MAX_M) {
+    if (hint) hint.textContent = '该位置离路网过远（>' + FREE_SNAP_MAX_M + ' m），请点在走廊附近';
+    return true;
+  }
+  // 开始新一轮选点时才清理旧自由点；补选自由终点时须保留作为起点的虚拟节点
+  var newPick = !pathStart || (pathStart && pathEnd);
+  if (newPick) removeFreeNodes();
+  var chosenId;
+  var da = Math.hypot(p.x - near.a.x, p.y - near.a.y);
+  var db = Math.hypot(p.x - near.b.x, p.y - near.b.y);
+  var mPerPx2 = (window.GEOX && GEOX.scale) ? 1 / GEOX.scale : 1 / 7.0;
+  if (near.d < FREE_NODE_NEAR_M || Math.min(da, db) * mPerPx2 < FREE_NODE_NEAR_M) {
+    // 逼近既有节点：退化为原交互（选中该节点）
+    chosenId = (da <= db) ? near.a.id : near.b.id;
+  } else {
+    var geo = (typeof svg2geo === 'function') ? svg2geo(p.x, p.y) : { x: p.x, y: p.y };
+    freeSeq += 1;
+    chosenId = FREE_NODE_PREFIX + freeSeq;
+    var daM = Math.hypot(near.a.mx - geo.x, near.a.my - geo.y);
+    var dbM = Math.hypot(near.b.mx - geo.x, near.b.my - geo.y);
+    PATH_GRAPH.nodes[chosenId] = {
+      id: chosenId, type: 'free', label: '自由点', floor: fk,
+      x: p.x, y: p.y, mx: geo.x, my: geo.y
+    };
+    PATH_GRAPH.edges.push({ id: chosenId + '-a', from: chosenId, to: near.a.id,
+      distance: daM, accessibilityLevel: 0, blindAccessible: true,
+      wheelchairAccessible: true, crossFloor: false, type: 'free',
+      doorType: null, wallCrossing: false });
+    PATH_GRAPH.edges.push({ id: chosenId + '-b', from: chosenId, to: near.b.id,
+      distance: dbM, accessibilityLevel: 0, blindAccessible: true,
+      wheelchairAccessible: true, crossFloor: false, type: 'free',
+      doorType: null, wallCrossing: false });
+  }
+  if (newPick) {
+    pathStart = chosenId;
+    pathEnd = null;
+    clearPathVisual();
+    drawFreeMarker(pathStart);
+    markNodeClass(pathStart, 'path-start');
+    if (hint) hint.textContent = '已设起点，请点击终点…';
+    var r = document.getElementById('path-result');
+    if (r) r.textContent = '';
+    resetRoutePanel();
+  } else if (chosenId !== pathStart) {
+    pathEnd = chosenId;
+    runPath(pathStart, pathEnd);
+  }
+  return true;
+}
+
+// 自由点在图上没有既有 SVG 元素，用圆点标记（起点绿/终点粉与 path-start/end 同色）
+function drawFreeMarker(id, cls) {
+  var n = PATH_GRAPH && PATH_GRAPH.nodes[id];
+  if (!n || String(id).indexOf(FREE_NODE_PREFIX) !== 0) return;
+  var svgEl = document.getElementById('main-svg');
+  var layer = document.getElementById('path-route-layer');
+  if (!svgEl) return;
+  if (!layer) {
+    layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    layer.setAttribute('id', 'path-route-layer');
+    layer.setAttribute('class', 'layer_path_route');
+    svgEl.appendChild(layer);
+  }
+  var c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  c.setAttribute('cx', n.x); c.setAttribute('cy', n.y);
+  c.setAttribute('r', '6');
+  c.setAttribute('fill', cls === 'path-end' ? '#E91E63' : '#4CAF50');
+  c.setAttribute('stroke', '#fff');
+  c.setAttribute('stroke-width', '2');
+  c.setAttribute('opacity', '0.95');
+  layer.appendChild(c);
 }
 
 function clearPathVisual() {
@@ -710,11 +842,12 @@ function clearPathVisual() {
 
 function clearPath() {
   pathStart = pathEnd = null;
+  removeFreeNodes();
   clearPathVisual();
   var r = document.getElementById('path-result');
   if (r) r.textContent = '';
   var h = document.getElementById('path-hint');
-  if (h) h.textContent = pathMode ? '请点击起点拓扑节点…' : '开启后依次点击两个拓扑节点（起点→终点）';
+  if (h) h.textContent = pathMode ? '请在图上点击起点（任意位置，自动吸附路网）…' : '开启后点击起点、终点（可点拓扑节点，也可点图中任意位置）';
   resetRoutePanel();
 }
 
@@ -949,6 +1082,11 @@ function drawPath(result) {
     var n = PATH_GRAPH.nodes[id];
     if (!n) return;
     pts.push(n.x + ',' + n.y);
+    // 自由点没有对应 SVG 节点元素，画圆点标记代替 class 高亮
+    if (String(id).indexOf(FREE_NODE_PREFIX) === 0) {
+      drawFreeMarker(id, idx === result.nodes.length - 1 ? 'path-end' : 'path-start');
+      return;
+    }
     if (idx === 0) markNodeClass(id, 'path-start');
     else if (idx === result.nodes.length - 1) markNodeClass(id, 'path-end');
     else markNodeClass(id, 'path-via');
@@ -1012,12 +1150,13 @@ var RP_TYPE_META = {
   doorway: { name: '门口', color: '#C0392B' },
   intersection: { name: '交叉口', color: '#27AE60' },
   facility: { name: '设施', color: '#8E44AD' },
-  facility_entrance: { name: '设施接入', color: '#16A085' }
+  facility_entrance: { name: '设施接入', color: '#16A085' },
+  free: { name: '自由点', color: '#1565C0' }
 };
 var RP_FAC_NAME = { staircase: '楼梯', elevator: '电梯', entrance: '出入口', escalator: '扶梯' };
 var RP_DOOR_NAME = { swing: '普通门', fire: '防火门', opening: '门洞' };
 var RP_MODE_NAME = { normal: '普通', blind: '视障', wheelchair: '轮椅' };
-var RP_EMPTY_HTML = '尚未规划路径。<br>点上方「选点导航」后依次点击起点、终点拓扑节点，这里会列出完整途经节点清单（可点击定位）。';
+var RP_EMPTY_HTML = '尚未规划路径。<br>点上方「选点导航」后依次点击起点、终点（可点拓扑节点，也可点图中任意位置，自动吸附到最近路网），这里会列出完整途经节点清单（可点击定位）。';
 var _rpEdgeMap = null;
 
 function rpEdgeMap() {
@@ -1405,6 +1544,8 @@ function runPath(startId, endId) {
     clearPathVisual();
     markNodeClass(startId, 'path-start');
     markNodeClass(endId, 'path-end');
+    drawFreeMarker(startId, 'path-start');
+    drawFreeMarker(endId, 'path-end');
     renderRouteList(null, mode, startId, endId);
     renderRouteHazards(hz, mode, startId, endId);
     return;
@@ -1430,34 +1571,43 @@ function runPath(startId, endId) {
   }
 }
 
-// 挂到原有节点点击逻辑：pathMode 下优先选点
+// 挂到原有节点点击逻辑：pathMode 下优先选点；点在非节点处则自由选点（吸附路网）
 var _origPathClickInstalled = false;
 function installPathClick() {
   if (_origPathClickInstalled) return;
   _origPathClickInstalled = true;
   wrapper.addEventListener('click', function(e) {
     if (!pathMode) return;
+    // 拖拽/缩放结束后的 click 不算选点
+    if (_pathDownPos && Math.hypot(e.clientX - _pathDownPos.x, e.clientY - _pathDownPos.y) > 5) return;
     var t = e.target.closest('[data-info]');
-    if (!t) return;
-    var info = t.getAttribute('data-info');
-    var d; try { d = JSON.parse(info); } catch (err) { return; }
-    if (d.kind !== 'node' || !d.id) return;
-    e.stopPropagation();
-    if (!pathStart || (pathStart && pathEnd)) {
-      pathStart = d.id;
-      pathEnd = null;
-      clearPathVisual();
-      markNodeClass(pathStart, 'path-start');
-      var h = document.getElementById('path-hint');
-      if (h) h.textContent = '已选起点，请点击终点…';
-      var r = document.getElementById('path-result');
-      if (r) r.textContent = '';
-      resetRoutePanel();
-      return;
+    if (t) {
+      var info = t.getAttribute('data-info');
+      var d; try { d = JSON.parse(info); } catch (err) { d = null; }
+      if (d && d.kind === 'node' && d.id) {
+        e.stopPropagation();
+        if (!pathStart || (pathStart && pathEnd)) {
+          pathStart = d.id;
+          pathEnd = null;
+          removeFreeNodes();
+          clearPathVisual();
+          markNodeClass(pathStart, 'path-start');
+          var h = document.getElementById('path-hint');
+          if (h) h.textContent = '已选起点，请点击终点…';
+          var r = document.getElementById('path-result');
+          if (r) r.textContent = '';
+          resetRoutePanel();
+          return;
+        }
+        if (d.id === pathStart) return;
+        pathEnd = d.id;
+        runPath(pathStart, pathEnd);
+        return;
+      }
     }
-    if (d.id === pathStart) return;
-    pathEnd = d.id;
-    runPath(pathStart, pathEnd);
+    // 非节点点击：自由起终点（投影到最近拓扑边，插入虚拟节点）
+    e.stopPropagation();
+    pickFreePoint(e);
   }, true); // capture 优先于详情点击
 }
 installPathClick();

@@ -302,7 +302,7 @@ body.show-sim-beacons .layer_sim_beacon { display: block; }
     </select>
   </label>
   <button type="button" onclick="clearPath()">清除路径</button>
-  <span class="hint" id="path-hint">开启后依次点击两个拓扑节点（起点→终点）</span>
+  <span class="hint" id="path-hint">开启后点击起点、终点（可点拓扑节点，也可点图中任意位置，自动吸附路网）</span>
   <span class="result" id="path-result"></span>
 </div>
 <div id="edge-bar">
@@ -659,7 +659,7 @@ function srLocate(el) {
 </div><!-- /left -->
 <div id="route-panel">
   <h4><span>路径规划 · 完整路径</span><span class="rp-mode" id="rp-mode">普通</span></h4>
-  <div id="route-summary" class="rp-empty">尚未规划路径。<br>点上方「选点导航」后依次点击起点、终点拓扑节点，这里会列出完整途经节点清单（可点击定位）。</div>
+  <div id="route-summary" class="rp-empty">尚未规划路径。<br>点上方「选点导航」后依次点击起点、终点（可点拓扑节点，也可点图中任意位置，自动吸附到最近路网），这里会列出完整途经节点清单（可点击定位）。</div>
   <div id="route-hazards"></div>
   <ol id="route-steps"></ol>
 </div><!-- /route-panel -->
