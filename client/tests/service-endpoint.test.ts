@@ -14,6 +14,7 @@ let getP0Candidate: jest.Mock;
 beforeEach(() => {
   jest.resetModules();
   wxStub.removeStorageSync('pathai:cfg:backend-ip');
+  wxStub.removeStorageSync('pathai:cfg:backend-ip-history');
   wxStub.__envVersion = 'develop';
   wxStub.__requestLog.length = 0;
   discoverBusinessCandidate = jest.fn(async () => null);
@@ -115,6 +116,37 @@ test('保存后保留本次地址，下次启动的导航请求直连保存的 I
   expect(wxStub.__requestLog[0]?.url).toBe('http://192.168.1.28:8000/api/v1/nav/sessions/example');
   await next.recoverServiceEndpoint('http://192.168.1.28:8000');
   expect(next.currentServiceBaseUrl()).toBe('http://192.168.1.28:8000');
+});
+
+test('保存成功的 IP 进入历史清单（最近在前、去重、上限 10 条）', () => {
+  const ep = load();
+  expect(ep.getBackendIpHistory()).toEqual([]);
+  expect(ep.saveBackendIpSetting('192.168.1.28')).toBe('saved');
+  expect(ep.saveBackendIpSetting('192.168.1.29')).toBe('saved');
+  expect(ep.getBackendIpHistory()).toEqual(['192.168.1.29', '192.168.1.28']);
+  // 重复保存同一条：置顶且不重复
+  expect(ep.saveBackendIpSetting('192.168.1.28')).toBe('saved');
+  expect(ep.getBackendIpHistory()).toEqual(['192.168.1.28', '192.168.1.29']);
+  for (let i = 1; i <= 12; i += 1) {
+    expect(ep.saveBackendIpSetting(`10.0.0.${i}`)).toBe('saved');
+  }
+  const history = ep.getBackendIpHistory();
+  expect(history).toHaveLength(ep.BACKEND_IP_HISTORY_LIMIT);
+  expect(history[0]).toBe('10.0.0.12');
+  expect(history).not.toContain('192.168.1.29');
+});
+
+test('历史清单忽略损坏项；恢复默认与保存失败都不写历史', () => {
+  wxStub.setStorageSync('pathai:cfg:backend-ip-history', ['192.168.1.28', 'bad', 42, '192.168.1.28'] as unknown as string);
+  const ep = load();
+  expect(ep.getBackendIpHistory()).toEqual(['192.168.1.28']);
+
+  expect(ep.saveBackendIpSetting('')).toBe('saved');
+  expect(ep.getBackendIpHistory()).toEqual(['192.168.1.28']);
+
+  jest.spyOn(wx, 'setStorageSync').mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+  expect(ep.saveBackendIpSetting('192.168.1.30')).toBe('storage-error');
+  expect(ep.getBackendIpHistory()).toEqual(['192.168.1.28']);
 });
 
 test('错误格式和保存失败不覆盖已保存 IP', () => {

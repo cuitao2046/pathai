@@ -17,6 +17,9 @@ export type { EndpointFailureReason } from '../core/discovery/failure';
 
 const log = createLogger('endpoint');
 const BACKEND_IP_KEY = 'pathai:cfg:backend-ip';
+const BACKEND_IP_HISTORY_KEY = 'pathai:cfg:backend-ip-history';
+/** 历史后端 IP 保留条数（最近保存在前）。 */
+export const BACKEND_IP_HISTORY_LIMIT = 10;
 
 function parseBackendIp(value: string): string | null {
   const ip = value.trim();
@@ -37,16 +40,44 @@ export function getBackendIpSetting(): string {
   }
 }
 
+/** 历史保存成功过的后端 IP，最近的在前；损坏项/重复项自动剔除。 */
+export function getBackendIpHistory(): string[] {
+  try {
+    const value: unknown = wx.getStorageSync(BACKEND_IP_HISTORY_KEY);
+    if (!Array.isArray(value)) return [];
+    const list: string[] = [];
+    for (const item of value) {
+      if (typeof item !== 'string') continue;
+      const ip = parseBackendIp(item);
+      if (ip !== null && !list.includes(ip)) list.push(ip);
+    }
+    return list.slice(0, BACKEND_IP_HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+/** 记住一次成功保存的 IP（置顶去重）；历史写入失败不影响主设置。 */
+function rememberBackendIp(ip: string): void {
+  const list = [ip, ...getBackendIpHistory().filter((item) => item !== ip)];
+  try {
+    wx.setStorageSync(BACKEND_IP_HISTORY_KEY, list.slice(0, BACKEND_IP_HISTORY_LIMIT));
+  } catch {
+    /* 历史清单只是输入便利，失败时静默降级 */
+  }
+}
+
 /** 空值恢复默认地址。仅在持久化成功时返回 saved。 */
 export function saveBackendIpSetting(value: string): 'saved' | 'invalid' | 'storage-error' {
   const ip = value.trim() === '' ? '' : parseBackendIp(value);
   if (ip === null) return 'invalid';
   try {
     wx.setStorageSync(BACKEND_IP_KEY, ip);
-    return 'saved';
   } catch {
     return 'storage-error';
   }
+  if (ip !== '') rememberBackendIp(ip);
+  return 'saved';
 }
 
 export const canConfigureBackendIp = !isReleaseBuild();
