@@ -1,5 +1,5 @@
 import {
-  FieldOutbox, checkpointCount, fieldSteps, fingerprintWindow, rotatedFieldMethod, type FieldSegment,
+  FieldOutbox, checkpointCount, fieldSteps, fingerprintWindow, pendingFieldSteps, rotatedFieldMethod, type FieldSegment,
 } from '../core/collection/field-experiment';
 import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../data/field-fingerprint-grid';
 import { FieldNavigationRecorder, type ArmedNavigation } from '../services/field-navigation';
@@ -168,6 +168,15 @@ test('calibration and grid durations are distinct and undo keeps the checkpoint 
     { pointId: 'CP1', t: 2, undo: true },
     { pointId: 'CP1', t: 3, undo: false },
   ])).toBe(1);
+});
+
+test('pending steps allow a completed T4 point to be collected again, other tasks stay blocked', () => {
+  const steps = fieldSteps('FP');
+  expect(pendingFieldSteps(steps, [1, 2, 3, 4], true)).toEqual(steps);
+  expect(pendingFieldSteps(steps, [1, 2, 3, 4], false)).toEqual([]);
+  expect(pendingFieldSteps(steps, [1, 3], true).map((s) => s.part)).toEqual([2, 4]);
+  expect(pendingFieldSteps(fieldSteps('CAL'), [1], false)).toEqual([]);
+  expect(pendingFieldSteps(fieldSteps('ST'), [1, 2, 3, 4], false)).toEqual([]);
 });
 
 test('fingerprint windows stop as soon as criteria are met from 12 seconds, else extend to 30', () => {
