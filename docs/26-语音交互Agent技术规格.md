@@ -33,7 +33,7 @@
 ```Plain Text
 flowchart TD
     A[视障用户语音输入] --> B[ASR 语音转文本]
-    I[BLE信标定位 + IMU罗盘朝向 + 加速度计步态] --> C[空间上下文预构建器 Context Builder]
+    I[BLE信标定位 + IMU方向追踪器朝向 + 加速度计步态] --> C[空间上下文预构建器 Context Builder]
     C -->|预查询半径5m拓扑/风险/盲道| D{快慢路由拦截网关}
     B --> D
     
@@ -202,7 +202,7 @@ Coding Agent 需使用 Pydantic（Python）或 Zod（TypeScript）严格实现�
 
 #### **3\.2 实时自我中心空间上下文（****`spatial_context.py`****）**
 
-底层空间计算模块必须将米制坐标 `(x, y)` 与手机罗盘航向角 `heading_deg` 转换为以视障用户身体为中心的相对空间描述，严禁向 LLM 直接暴露未经转换的绝对坐标作为唯一定位依据：
+底层空间计算模块必须将米制坐标 `(x, y)` 与方向追踪器产出的地图系航向角 `heading_deg`（北基顺时针，人工对准首段路线 + 陀螺积分 + 路线重锚，不依赖罗盘；specs/nav-accessibility-ux §5.9）转换为以视障用户身体为中心的相对空间描述，严禁向 LLM 直接暴露未经转换的绝对坐标作为唯一定位依据：
 
 
 
@@ -292,7 +292,7 @@ Coding Agent 在实现 `spatial_transformer.py` 时，需严格按照以下数�
 
     $\theta_{\text{target}} = \left( \text{atan2}(x_t - x_u, y_t - y_u) \times \frac{180}{\pi} + 360 \right) \bmod 360$
 
-3. 设手机电子罗盘/PDR 航向角在地图坐标系下的对齐角度为 $\theta_{\text{heading}} \in [0, 360)$。计算相对偏角 $\Delta \theta$：
+3. 设方向追踪器产出的地图系航向角（北基顺时针，不依赖罗盘；specs/nav-accessibility-ux §5.9）为 $\theta_{\text{heading}} \in [0, 360)$。计算相对偏角 $\Delta \theta$：
 
     $\Delta \theta = (\theta_{\text{target}} - \theta_{\text{heading}} + 360) \bmod 360$
 

@@ -12,6 +12,7 @@ import { ApiClientError } from '../../core/http/errors';
 import { appContext } from '../../services/app-context';
 import {
   canConfigureBackendIp,
+  getBackendIpHistory,
   getBackendIpSetting,
   saveBackendIpSetting,
   startupServiceBaseUrl,
@@ -67,6 +68,8 @@ Page({
     canConfigureBackendIp,
     backendPort: SERVICE_PORT,
     backendIpInput: '',
+    /** 历史保存过的后端 IP（最近在前），供下拉单选回填输入框。 */
+    backendIpHistory: [] as string[],
     savedBackendIp: '',
     siteId: DEFAULT_SITE_ID,
     dataSource: 'live' as DataSource,
@@ -108,8 +111,6 @@ Page({
     fullScreenPttSetting: true,
     /** 导航方向大箭头开关（仅视障模式生效，默认开）。 */
     navArrowSetting: true,
-    /** 罗盘朝向偏移（度，-180~180；现场两点法标定，0=不修正）。 */
-    headingOffsetText: '0',
     /** 在线 TTS 语速：慢 / 标准 / 快 / 特快（默认标准，下一句播报即时生效）。 */
     ttsSpeedGear: 'normal' as TtsSpeedGear,
     ttsSpeedIndex: TTS_SPEED_GEAR_ORDER.indexOf('normal'),
@@ -165,7 +166,6 @@ Page({
         screenReaderVoice: getScreenReaderVoice(),
         fullScreenPttSetting: appContext.getFullScreenPttSetting(),
         navArrowSetting: appContext.getNavArrowSetting(),
-        headingOffsetText: String(appContext.getHeadingOffsetSetting()),
         ...ttsSpeedView(),
       },
       () => this.perf?.mark('onLoad-rendered', 1000),
@@ -226,9 +226,13 @@ Page({
     void this.refreshMapVersion();
     this.refreshDownload();
     const savedBackendIp = getBackendIpSetting();
+    // 老版本只存过当前 IP、没有历史清单：把当前值补进下拉，避免列表为空
+    const backendIpHistory = getBackendIpHistory();
+    if (backendIpHistory.length === 0 && savedBackendIp !== '') backendIpHistory.push(savedBackendIp);
     this.setData({
       dataSource: appContext.dataSource,
       backendIpInput: savedBackendIp,
+      backendIpHistory,
       savedBackendIp,
       voiceMock: appContext.getVoiceMockSetting(),
       ...voiceProviderView(),
@@ -245,7 +249,6 @@ Page({
         screenReaderVoice: getScreenReaderVoice(),
       fullScreenPttSetting: appContext.getFullScreenPttSetting(),
       navArrowSetting: appContext.getNavArrowSetting(),
-      headingOffsetText: String(appContext.getHeadingOffsetSetting()),
       ...ttsSpeedView(),
     });
     void this.refreshRuntimeConfig(false);
@@ -253,6 +256,13 @@ Page({
 
   onBackendIpInput(event: WechatMiniprogram.Input): void {
     this.setData({ backendIpInput: event.detail.value });
+  },
+
+  /** 从历史 IP 下拉列表选一条：只回填输入框，仍需点「保存 IP」确认。 */
+  onPickBackendIp(event: WechatMiniprogram.PickerChange): void {
+    const ip = this.data.backendIpHistory[Number(event.detail.value)];
+    if (!ip) return;
+    this.setData({ backendIpInput: ip });
   },
 
   onSaveBackendIp(): void {
@@ -278,7 +288,11 @@ Page({
       wx.showToast({ title: '无法保存到本地，请重试', icon: 'none' });
       return;
     }
-    this.setData({ backendIpInput: ip, savedBackendIp: ip });
+    this.setData({
+      backendIpInput: ip,
+      savedBackendIp: ip,
+      backendIpHistory: getBackendIpHistory(),
+    });
     wx.showToast({ title: '已保存，重启小程序生效', icon: 'none' });
   },
 
@@ -551,25 +565,6 @@ Page({
     appContext.setFullScreenPttSetting(on);
     this.setData({ fullScreenPttSetting: on });
     wx.showToast({ title: on ? '已开启全屏按住说话' : '已关闭', icon: 'none', duration: 2000 });
-  },
-
-  /** 罗盘朝向偏移：输入时只回显，失焦/确认时校验并保存（即时生效）。 */
-  onHeadingOffsetInput(event: WechatMiniprogram.Input) {
-    this.setData({ headingOffsetText: event.detail.value });
-  },
-
-  onHeadingOffsetBlur(event: WechatMiniprogram.Input) {
-    const text = event.detail.value.trim();
-    const value = Number(text);
-    if (text === '' || !Number.isFinite(value) || value < -180 || value > 180) {
-      wx.showToast({ title: '请输入 -180~180 的度数', icon: 'none', duration: 2500 });
-      this.setData({ headingOffsetText: String(appContext.getHeadingOffsetSetting()) });
-      return;
-    }
-    const rounded = Math.round(value * 10) / 10;
-    appContext.setHeadingOffsetSetting(rounded);
-    this.setData({ headingOffsetText: String(rounded) });
-    wx.showToast({ title: '已保存，方向即时生效', icon: 'none', duration: 2000 });
   },
 
   /** 导航方向大箭头开关（仅视障模式生效，即时生效）。 */

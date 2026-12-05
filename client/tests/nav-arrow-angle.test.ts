@@ -54,10 +54,10 @@ describe('arrowAngle / deviationOfArrow', () => {
 });
 
 describe('bearingBetween', () => {
-  it('屏幕上方=北=0°，右=东=90°，下=南=180°，左=西=270°', () => {
-    expect(bearingBetween({ x: 0, y: 0 }, { x: 0, y: -1 })).toBe(0);
+  it('北基顺时针：+Y=北=0°，+X=东=90°，−Y=南=180°，−X=西=270°（与后端/视口同口径）', () => {
+    expect(bearingBetween({ x: 0, y: 0 }, { x: 0, y: 1 })).toBe(0);
     expect(bearingBetween({ x: 0, y: 0 }, { x: 1, y: 0 })).toBe(90);
-    expect(bearingBetween({ x: 0, y: 0 }, { x: 0, y: 1 })).toBe(180);
+    expect(bearingBetween({ x: 0, y: 0 }, { x: 0, y: -1 })).toBe(180);
     expect(bearingBetween({ x: 0, y: 0 }, { x: -1, y: 0 })).toBe(270);
   });
 });
@@ -70,8 +70,8 @@ describe('routeBearing', () => {
   ];
 
   it('取最近顶点的下一段方向', () => {
-    expect(routeBearing(line, { x: 0, y: -20 })).toBe(0);
-    expect(routeBearing(line, { x: 0, y: -99 })).toBe(90);
+    expect(routeBearing(line, { x: 0, y: -20 })).toBe(180); // 向 −Y（南）行进
+    expect(routeBearing(line, { x: 0, y: -99 })).toBe(90); // 向 +X（东）行进
   });
 
   it('已到末顶点时取最后一段方向（不回退到 0）', () => {

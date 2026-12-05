@@ -36,10 +36,10 @@ M0 到 M1 的时间最紧。先交付巡检的扫描及登记，真值表单和�
 
 ## 去罗盘化改造（2026-12-05 定案，spec §7.2/D17）
 
-- [ ] **FC-11 · T4 采集对齐去罗盘。** `prepare()` 移除罗盘门禁、左右转提示与 5s 超时降级，改为顺序确认按钮（N→E→S→W，提示参照墙/走廊轴线 + 上=北静态方位示意）；确认即清空扫描缓存并开采，取消 2~3 s 转向等待；姿态提示改「与导航持握一致」；段新增 `headingSource`/`compassHeading`/`compassStd`/`deviceHeightM`，罗盘仅静默记录。
-- [ ] **FC-12 · 建库 headingSource 门禁。** 后端 Segment 校验新字段；建库仅 `manual-wall` 段生成方向扇区，`compass-legacy`/旧段仅池化；`coordinateFrameVersion` 随指纹库保存。
-- [ ] **FC-13 · 四向全匹配。** 方向模式下候选点四向距离取最小，停用 `sector_for_heading` 在线筛选；软约束 λc 为实验项默认 c=0；统一漏检/最少共同信标/WKNN 口径并扩展 `eval_fingerprint_direction.py` 对比臂。
-- [ ] **FC-14 · 导航方向去罗盘。** 方向追踪器（人工对准首段路线 + 陀螺相对转角 + 路线重锚）替代罗盘 heading；`bearingBetween` 改北基 `atan2(dx, dy)` 并翻转测试断言；删除 headingOffset 设置与 `applyHeadingOffset` 调用点；周边时钟方位 headingDeg 改由新链路产出。
+- [x] **FC-11 · T4 采集对齐去罗盘。** `prepare()` 移除罗盘门禁、左右转提示与 5s 超时降级，改为顺序确认按钮（N→E→S→W，提示参照墙/走廊轴线 + 上=北静态方位示意）；确认即清空扫描缓存并开采，取消 2~3 s 转向等待；姿态提示改「与导航持握一致」；段新增 `headingSource`/`compassHeading`/`compassStd`/`deviceHeightM`，罗盘仅静默记录。
+- [x] **FC-12 · 建库 headingSource 门禁。** 后端 Segment 校验新字段；建库仅 `manual-wall` 段生成方向扇区，`compass-legacy`/旧段仅池化；`coordinateFrameVersion` 随指纹库保存。
+- [x] **FC-13 · 四向全匹配。** 方向模式下候选点四向距离取最小，停用 `sector_for_heading` 在线筛选；软约束 λc 为实验项默认 c=0；统一漏检/最少共同信标/WKNN 口径并扩展 `eval_fingerprint_direction.py` 对比臂。
+- [x] **FC-14 · 导航方向去罗盘。** 方向追踪器（人工对准首段路线 + 陀螺相对转角 + 路线重锚）替代罗盘 heading；`bearingBetween` 改北基 `atan2(dx, dy)` 并翻转测试断言；删除 headingOffset 设置与 `applyHeadingOffset` 调用点；周边时钟方位 headingDeg 改由新链路产出。
 - [ ] **验收。** 真机按新流程重采 ≥2 点四向并建库成功；箭头在已知朝向走廊指向正确（180° 修复后验证）；旧库仅池化可查、扇区无 legacy 数据；预实验 12~20 点四臂对比出报告后决定方向模式是否开启。
 
 ## M3 · T8、冻结和导出

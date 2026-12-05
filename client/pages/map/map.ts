@@ -83,20 +83,14 @@ import {
 } from '../../core/a11y/hold-to-talk-gesture';
 import { isPointExcluded, toCanvasRect, type Rect } from '../../core/a11y/tap-exclusion';
 import {
-  HeadingSmoother,
   arrowAngle,
+  bearingBetween,
   deviationOfArrow,
   deviationStep,
   routeBearing,
   shortestDelta,
 } from '../../core/a11y/nav-arrow-angle';
-import {
-  HeadingSource,
-  applyHeadingOffset,
-  readCompassOnce,
-  type HeadingApi,
-  type HeadingMode,
-} from '../../core/a11y/heading-source';
+import { RouteHeadingTracker } from '../../core/a11y/route-heading-tracker';
 import { arrowClipPath } from '../../core/a11y/nav-arrow-shape';
 import type { A11yMode } from '../../services/app-context';
 import type {
@@ -450,14 +444,11 @@ Page({
   holdEndTimer: null as ReturnType<typeof setTimeout> | null,
   /** 排除矩形（canvas 坐标系；采样失败为空集合）。 */
   tapExclusions: [] as Rect[],
-  /** 朝向传感器（仅导航态启动，结束/后台/卸载停止）。 */
-  headingSource: null as HeadingSource | null,
-  headingSmoother: null as HeadingSmoother | null,
+  /** 导航方向追踪器（§5.9 去罗盘化：人工对准 + 陀螺积分 + 路线重锚；仅导航态启动）。 */
+  headingTracker: null as RouteHeadingTracker | null,
   headingDeg: null as number | null,
-  headingMode: 'compass' as HeadingMode,
-  /** wx 传感器监听只注册一次，回调转交给 HeadingSource 当前实例。 */
-  headingApi: null as HeadingApi | null,
-  compassHandler: null as ((res: { direction: number; accuracy?: number | string }) => void) | null,
+  /** wx 传感器监听只注册一次，回调转交给当前 motionHandler。 */
+  motionBound: false,
   motionHandler: null as ((res: { alpha: number }) => void) | null,
   headingUnavailableAnnounced: false,
   alignedAnnounced: false,
@@ -470,7 +461,6 @@ Page({
     this.gesture = { mode: null, lastX: 0, lastY: 0, baseDist: 0, lastMidX: 0, lastMidY: 0 };
     this.scannedBeacons = new Map();
     this.holdGesture = new HoldToTalkGesture(HOLD_TO_TALK_DEFAULTS);
-    this.headingSmoother = new HeadingSmoother();
     // 语音初始化是启动门禁的一部分：必须等 bootstrap 解析出服务端地址后再建，
     // 避免解析完成前按住说话把 ASR/TTS 凭据请求发到未解析地址。
     this.refreshScreenReaderState();
@@ -1685,78 +1675,91 @@ Page({
     this.turnHapticInstructionId = null;
   },
 
+  /**
+   * 启动方向追踪（§5.9 去罗盘化）：只监听陀螺（deviceMotion alpha），
+   * 不触碰罗盘。基准角由 anchorHeading() 按路线几何方向锚定。
+   */
   startHeading(): void {
-    if (this.headingSource !== null) {
+    if (this.headingTracker !== null) {
       return;
     }
-    if (typeof wx.startCompass !== 'function') {
+    if (
+      typeof wx.startDeviceMotionListening !== 'function' ||
+      typeof wx.onDeviceMotionChange !== 'function'
+    ) {
       this.onHeadingUnavailable();
       return;
     }
-    this.headingSource = new HeadingSource({
-      api: this.getHeadingApi(),
-      onHeading: (deg, mode) => {
-        this.headingMode = mode;
-        // 仅罗盘是绝对方位，需要叠加地图北偏移；运动相对量不做修正。
-        const corrected =
-          mode === 'compass' ? applyHeadingOffset(deg, appContext.getHeadingOffsetSetting()) : deg;
-        this.headingDeg = this.headingSmoother!.update(corrected, Date.now());
+    this.headingTracker = new RouteHeadingTracker();
+    this.motionHandler = (res) => {
+      const tracker = this.headingTracker;
+      if (tracker === null || !Number.isFinite(res.alpha)) {
+        return;
+      }
+      const heading = tracker.updateMotion(res.alpha, Date.now());
+      if (heading !== null) {
+        this.headingDeg = heading;
         this.updateArrow();
-      },
-      onModeChange: (mode) => {
-        this.headingMode = mode;
-        if (mode === 'unavailable') {
-          this.onHeadingUnavailable();
-        }
-      },
-      onUnavailable: () => this.onHeadingUnavailable(),
+      }
+    };
+    if (!this.motionBound) {
+      this.motionBound = true;
+      wx.onDeviceMotionChange((res) => this.motionHandler?.({ alpha: res.alpha }));
+    }
+    wx.startDeviceMotionListening({
+      interval: 'ui',
+      success: () => undefined,
+      fail: () => this.onHeadingUnavailable(),
     });
-    this.headingSource.start();
+    // 人工对准：导航开始时基准角 = 首段路线方向（手机顶部朝行进方向）。
+    this.anchorHeading();
   },
 
   stopHeading(): void {
-    this.headingSource?.stop();
-    this.headingSource = null;
-    this.headingDeg = null;
-    this.headingSmoother!.reset();
-  },
-
-  /** 构建 wx → HeadingApi 适配层；监听只注册一次，回调委托给当前 handler。 */
-  getHeadingApi(): HeadingApi {
-    if (this.headingApi !== null) {
-      return this.headingApi;
+    this.headingTracker?.reset();
+    this.headingTracker = null;
+    this.motionHandler = null;
+    if (this.motionBound) {
+      this.motionBound = false;
+      try {
+        wx.stopDeviceMotionListening();
+      } catch {
+        // 停止失败不影响页面
+      }
     }
-    let compassBound = false;
-    let motionBound = false;
-    const api: HeadingApi = {
-      startCompass: (opts) => wx.startCompass(opts),
-      stopCompass: () => wx.stopCompass(),
-      onCompassChange: (cb) => {
-        this.compassHandler = cb;
-        if (!compassBound) {
-          compassBound = true;
-          wx.onCompassChange((res) => {
-            this.compassHandler?.({ direction: res.direction, accuracy: res.accuracy });
-          });
-        }
-      },
-      startDeviceMotionListening: (opts) => wx.startDeviceMotionListening(opts),
-      stopDeviceMotionListening: () => wx.stopDeviceMotionListening(),
-      onDeviceMotionChange: (cb) => {
-        this.motionHandler = cb;
-        if (!motionBound) {
-          motionBound = true;
-          wx.onDeviceMotionChange((res) => {
-            this.motionHandler?.({ alpha: res.alpha });
-          });
-        }
-      },
-    };
-    this.headingApi = api;
-    return api;
+    this.headingDeg = null;
   },
 
-  /** 罗盘与运动传感器均不可用：隐藏箭头并语音降级（不显示错误方向）。 */
+  /**
+   * 路线重锚（§5.9）：基准角取「当前位置→路线下一段」的几何方向；
+   * 无可信位置时退化为首段路线方向（导航开始的人工对准基准）。
+   * 路线未就绪时不动作，等 onRoute / 下一次可信定位再锚定。
+   */
+  anchorHeading(): void {
+    const tracker = this.headingTracker;
+    if (tracker === null) {
+      return;
+    }
+    const pos = this.navPosition;
+    let bearing: number | null = null;
+    if (pos !== null) {
+      bearing = routeBearing(this.routePointsOnFloor(pos.floorId), pos);
+    }
+    if (bearing === null) {
+      const points = this.routePointsOnFloor(this.data.currentFloor);
+      if (points.length >= 2) {
+        bearing = bearingBetween(points[0], points[1]);
+      }
+    }
+    if (bearing === null) {
+      return;
+    }
+    tracker.anchor(bearing);
+    this.headingDeg = tracker.heading;
+    this.updateArrow();
+  },
+
+  /** 陀螺不可用：隐藏箭头并语音降级（不显示错误方向）。 */
   onHeadingUnavailable(): void {
     if (this.headingUnavailableAnnounced) {
       return;
@@ -2416,23 +2419,9 @@ Page({
     this.locationInFlight = true;
     const fallback =
       kind === 'surroundings' ? SURROUNDINGS_UNRESOLVED_TEXT : UNRESOLVED_TEXT;
-    // 朝向传感器只在导航态常驻；单次查周边需要临时读一次绝对方位，
-    // 否则 LocationQueryService 只能降级为“暂时无法判断方向”。
-    let temporaryHeading = false;
+    // 朝向来自 §5.9 方向追踪器（仅导航态产出）；非导航态 headingDeg 为 null，
+    // LocationQueryService 明确降级为「暂时无法判断方向」，不再用罗盘兜底。
     try {
-      if (kind === 'surroundings' && this.headingDeg === null && this.headingSource === null) {
-        const raw = await readCompassOnce(this.getHeadingApi());
-        const heading =
-          raw === null ? null : applyHeadingOffset(raw, appContext.getHeadingOffsetSetting());
-        log.info(
-          '查周边罗盘朝向',
-          heading === null ? '不可用' : `${Math.round(heading)}°（原始 ${Math.round(raw!)}°）`,
-        );
-        if (heading !== null && this.headingSource === null && this.headingDeg === null) {
-          this.headingDeg = heading;
-          temporaryHeading = true;
-        }
-      }
       const text = await this.locationQuery.query(kind);
       if (text === null || !this.data.mapReady) {
         return; // 并发被忽略 / 页面已不可用
@@ -2444,9 +2433,6 @@ Page({
       this.setData({ reply: fallback });
       this.speech?.enqueue(fallback, 'normal', null, 'map:location-query-fallback');
     } finally {
-      if (temporaryHeading && this.headingSource === null) {
-        this.headingDeg = null;
-      }
       this.locationInFlight = false;
     }
   },
@@ -2960,7 +2946,8 @@ Page({
     this.arrowLastDeg = 0;
     this.arrowUpdatedAt = 0;
     this.headingDeg = null;
-    this.headingSmoother!.reset();
+    this.headingTracker?.reset();
+    this.headingTracker = null;
     // 收起意图居中卡，切换到导航 HUD
     this.setData(
       {
@@ -3215,6 +3202,7 @@ Page({
         this.stopTurnHaptics(); // 新路线：旧转弯的逼近节拍立即作废，等新指令重新装载
         this.updateRemainingDistance(); // 路线就绪：按当前位置刷新剩余距离
         this.requestDraw(); // 导航视觉：重绘路线（REQ-NAV 展示层）
+        this.anchorHeading(); // §5.9：新路线基准角按新路线重锚（首段方向人工对准）
         this.updateArrow(); // 路线就绪后按当前位置算箭头方向
       },
       // 每次更新都刷新 HUD 的当前指令（此前只在 onRoute 里写 segments[0]，
@@ -3315,6 +3303,7 @@ Page({
       };
       this.navConfidence = estimate.confidence;
       this.followPosition();
+      this.anchorHeading(); // §5.9：可信定位更新 → 路线重锚，周期性清零陀螺漂移
       this.updateArrow(); // 可信位置更新 → 重算当前折线段方向
       this.syncTurnHaptics(); // 1s 一拍：刷新到当前转弯的剩余沿线距离（两次上报之间由节拍器外推）
       this.updateRemainingDistance(); // HUD 剩余距离随定位动态更新

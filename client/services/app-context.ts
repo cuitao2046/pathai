@@ -77,12 +77,6 @@ export const FULL_SCREEN_PTT_KEY = 'cfg:fullScreenPtt';
 /** 导航方向大箭头开关（仅视障模式生效，默认开）。 */
 export const NAV_ARROW_KEY = 'cfg:navArrow';
 
-/**
- * 罗盘朝向偏移（度）：地图北与手机罗盘北的夹角，现场两点法标定后填入。
- * 只对绝对方位（罗盘）生效，运动相对朝向不做修正。
- */
-export const HEADING_OFFSET_KEY = 'cfg:headingOffsetDeg';
-
 /** 采集页是否叠加「补装 5 枚虚拟信标」的影响（默认关闭＝v11 真实口径）。 */
 export const SIM_BEACON_PREVIEW_KEY = 'cfg:simBeaconPreview';
 
@@ -362,20 +356,6 @@ class AppContext {
   /** 首页/设置页回显：导航方向箭头开关（默认开）。 */
   getNavArrowSetting(): boolean {
     return getJson<boolean>(NAV_ARROW_KEY) !== false;
-  }
-
-  /** 设置页：写入罗盘朝向偏移（度，即时生效；范围 -180~180）。 */
-  setHeadingOffsetSetting(deg: number): void {
-    setJson(HEADING_OFFSET_KEY, deg);
-  }
-
-  /** 朝向读取：罗盘偏移（默认 0；非法值按 0 处理，避免把方向整体带偏）。 */
-  getHeadingOffsetSetting(): number {
-    const stored = getJson<number>(HEADING_OFFSET_KEY);
-    if (typeof stored !== 'number' || !Number.isFinite(stored)) {
-      return 0;
-    }
-    return Math.max(-180, Math.min(180, stored));
   }
 }
 

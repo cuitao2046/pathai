@@ -1,8 +1,8 @@
 /**
  * 导航方向箭头的角度数学（纯逻辑，零 wx 依赖）。
  *
- * 坐标约定与地图一致：x 向东（屏幕右）、y 向南（屏幕下），屏幕上方 = 北。
- * 方位角 = 从屏幕上方顺时针为正（0=正上/北，90=右/东）。
+ * 坐标约定与地图/后端一致（§7.2）：世界坐标 +X=东、+Y=北；渲染上方=北、右方=东。
+ * 方位角 = 北基顺时针（0=北/+Y，90=东/+X，180=南/−Y，270=西/−X）。
  *
  * 箭头指向采用「相对手机朝向」（spec Q1 拍板 B）：
  *   arrowDeg = normalize(routeBearing − heading)
@@ -42,14 +42,14 @@ export function deviationOfArrow(arrowDeg: number): number {
   return Math.abs(shortestDelta(0, arrowDeg));
 }
 
-/** 从 from 指向 to 的方位角（顺时针为正，屏幕上方=0）。 */
+/** 从 from 指向 to 的方位角（北基顺时针：0=+Y/北，90=+X/东；与后端 target_bearing_deg 同口径）。 */
 export function bearingBetween(
   from: { x: number; y: number },
   to: { x: number; y: number },
 ): number {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
-  return normalizeDeg((Math.atan2(dx, -dy) * 180) / Math.PI);
+  return normalizeDeg((Math.atan2(dx, dy) * 180) / Math.PI);
 }
 
 /**

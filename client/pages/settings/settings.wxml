@@ -21,8 +21,12 @@
         <input class="mock-input" value="{{backendIpInput}}" placeholder="例如 192.168.1.28"
           bindinput="onBackendIpInput" confirm-type="done" bindconfirm="onSaveBackendIp"
           aria-label="后端导航 API 的 IPv4 地址" />
+        <picker wx:if="{{backendIpHistory.length > 0}}" mode="selector" range="{{backendIpHistory}}"
+          bindchange="onPickBackendIp" aria-label="从历史后端 IP 中选择">
+          <view class="ip-history-trigger">历史 ▾</view>
+        </picker>
       </view>
-      <view class="hint">只填 IPv4 地址，使用 HTTP {{backendPort}} 端口。保存到本机，重启小程序后生效。</view>
+      <view class="hint">只填 IPv4 地址，使用 HTTP {{backendPort}} 端口。保存到本机，重启小程序后生效；可从右侧历史列表选最近保存过的 IP。</view>
       <view class="row"><text class="label">下次启动</text><text user-select>{{savedBackendIp || '默认地址'}}</text></view>
       <view class="row">
         <button size="mini" type="primary" bindtap="onSaveBackendIp">保存 IP</button>
@@ -115,20 +119,6 @@
       <switch checked="{{navArrowSetting}}" bindchange="onChangeNavArrow" aria-label="切换导航方向大箭头" />
     </view>
     <view class="hint">仅视障模式生效。开启后导航中显示相对手机朝向的大箭头，并在方向偏离时播报提示。</view>
-    <view class="row">
-      <text class="label">罗盘朝向偏移</text>
-      <input
-        class="mock-input"
-        type="text"
-        value="{{headingOffsetText}}"
-        bindinput="onHeadingOffsetInput"
-        bindblur="onHeadingOffsetBlur"
-        bindconfirm="onHeadingOffsetBlur"
-        placeholder="例如 12 或 -14"
-        aria-label="罗盘朝向偏移，单位度"
-      />
-    </view>
-    <view class="hint">现场两点法标定：面向地图已知方向，偏移 = 地图方位角 − 罗盘读数（日志「查周边罗盘朝向」里的原始值）。范围 -180~180 度，0=不修正；修改后查周边与导航箭头即时生效。</view>
   </view>
 
   <view class="section">
