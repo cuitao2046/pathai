@@ -2,6 +2,7 @@
 
 > **版本：** 0.3.0（已确认，实施中；0.3.0 重做箭头形态）
 > **日期：** 2026-11-05
+> 2026-12-05 修订：朝向数据源去罗盘化（§5.9）——导航方向改人工对准+陀螺+路线重锚，罗盘退出判定链，bearingBetween 修复 180°，headingOffset 设置删除
 > **状态：** 已拍板（Approved）——Q1–Q12 与追加的模式设置均已定稿，按 `tasks.md` 实施
 > **关联：** `specs/phase-1-indoor-navigation/spec.md`（REQ-A11Y、REQ-NAV、REQ-VOICE）、
 > `specs/field-collection-integration/spec.md`（首页工具条与采集入口）、
@@ -307,6 +308,15 @@ B 把判定简化为"箭头是否朝上"，是最省认知的对齐编码，也�
 - 全盲：箭头不可见 → 依赖"对齐/偏离"语音与震动；进入对齐的短振是"停下转动"的确认信号。
 - 不新增仅视觉可用的关键信息：所有关键状态（对齐、偏离、朝向不可用）均有语音或震动对应。
 - 箭头不替代既有逐向语音指令；二者同源（同一条当前折线段），不产生矛盾播报。
+
+### 5.9 朝向数据源去罗盘化改造（2026-12-05 修订，覆盖 §5.4 降级链）
+
+- 导航行进方向不再使用罗盘（`wx.startCompass`/`onCompassChange`）参与任何判定；罗盘仅在采集段作静默诊断记录。
+- 新方向链路：①导航开始时人工对准首段路线（手机顶部朝行进方向，基准角=首段路线方向）；②陀螺仪（deviceMotion `alpha`）积分相对转角，EMA α=0.15 平滑沿用；③每次可信定位更新时用「当前位置→路线下一段」的几何方向重锚基准角，周期性清零陀螺漂移。
+- 对外行为不变：`arrowAngle = routeBearing − heading`、偏离 >30° 持续 2s 警示与 ≥5s 节流播报、对齐短振与语音，均改用新 heading；陀螺不可用时隐藏箭头并语音提示（原方案 3 行为保留）。
+- `bearingBetween` 修复：`atan2(dx, -dy)` 在 +Y=北约定下恒差 180°（测试钉死 −Y=北，与 floor-map-viewport、后端 `target_bearing_deg` 矛盾）→ 改为北基 `atan2(dx, dy)`，翻转 `nav-arrow-angle.test.ts` 对应断言；`uturn-detection` 同源差值比较不受影响。
+- 删除设置页「罗盘朝向偏移」（headingOffset）设置项、`applyHeadingOffset` 调用点与两点法标定说明——新链路 heading 出生即地图系，无需换算；`docs/24`/`docs/26` 同步。
+- 周边时钟方位的 `headingDeg` 改由新方向链路产出，语义不变（北基顺时针，0°=+Y）。
 
 ---
 
