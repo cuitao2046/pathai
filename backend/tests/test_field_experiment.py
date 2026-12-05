@@ -636,7 +636,9 @@ def test_freeze_and_c_fallback_use_b_even_after_active_params_change(client, app
 
     monkeypatch.setattr(location, "load_fingerprint_rows", observe_rows)
     advanced = estimate("advanced", 5, -90, config_id="field-v2")
-    assert orientations == ["N"]
+    # §7.2/D17：advanced 的指纹向量源保持池化（orientation=None），
+    # 方向全匹配只作用于指纹命中链路，停用 sector_for_heading 在线筛选。
+    assert orientations == [None]
     assert advanced["paramsVersion"] == "field-B+pbcal"
     monkeypatch.delitem(calibration._LAST_WRITE, "field_replay")
     replay = client.post("/api/v1/field/replay", headers=auth_headers,

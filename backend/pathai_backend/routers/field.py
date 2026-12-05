@@ -303,6 +303,13 @@ def frozen_fingerprint_directional(config: dict) -> bool:
     return (config.get("fingerprint") or {}).get("mode") == "directional"
 
 
+def frozen_fingerprint_softness(config: dict) -> float:
+    """朝向软约束 λ（实验项，§7.2/D17）：冻结配置缺省或非法时取 0（纯全匹配）。"""
+    value = (config.get("fingerprint") or {}).get("softness")
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and value >= 0 else 0.0
+
+
 def frozen_radio_calibration(config: dict) -> RadioCalibration | None:
     frozen = config.get("perBeaconCalib") or {}
     parameters = frozen.get("parameters")
@@ -590,9 +597,10 @@ def freeze(body: FreezeRequest, request: Request, db: Session = Depends(get_db_s
               "confidenceRmse": fingerprint_library.MATCH_CONFIDENCE_RMSE_DB,
               "minConfidence": fingerprint_library.MATCH_MIN_CONFIDENCE,
               "minMargin": base.fingerprint_min_margin_db},
-        # 指纹匹配模式随配置冻结：开启方向模式时 C 与 advanced 同口径切换。
+        # 指纹匹配模式随配置冻结：directional = 四向全匹配（§7.2/D17）。
+        # softness（λ）为朝向软约束实验项，默认 0（纯全匹配），预实验标定后调整。
         "fingerprint": {"mode": "directional" if base.location_fp_directional_enabled
-                        else "pooled"},
+                        else "pooled", "softness": 0.0},
         # 逐信标 bias/σ 的模式随配置冻结：回放 advanced 臂按此决定是否叠加标定，
         # 是否给 C 臂正式开启由 T6 静态误差对比（B vs B-cal）判定。
         "perBeaconCalib": per_beacon,
@@ -837,9 +845,9 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
     """用同一段原始 RSSI 对比 B / C / C-dir / C-oracle / advanced 五组定位结果。
 
     - B：冻结配置的 B 参数（三点解算）；
-    - C：按冻结指纹模式匹配，未命中回退 B；
-    - C-dir：按地图系 heading 选最近扇区匹配（heading 缺失时与 C 等价）；
-    - C-oracle：四扇区取最佳 RMSE 的离线上界，不参与方案排名；
+    - C：按冻结指纹模式匹配（池化或 §7.2 四向全匹配），未命中回退 B；
+    - C-dir：四向全匹配（候选点四扇区距离取最小，不依赖 heading；λ=0）；
+    - C-oracle：强制按单一扇区匹配取最佳 RMSE 的离线上界，不参与方案排名；
     - B-cal/C-cal：逐信标 bias/σ 注入三点解算的对比臂（标定文件不可用时不出该臂），
       T6 静态误差对比据此判定是否给 C 臂正式开启该能力；
     - advanced：实验臂固定 P0-1+P0-2（重放按检查点独立，P0-2 不改变结果），
@@ -871,15 +879,16 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
                 beacon_bias_db=per_bias or None, beacon_sigma_db=per_sigma or None)
     frozen_radio = frozen_radio_calibration(config)
     directional = frozen_fingerprint_directional(config)
+    softness = frozen_fingerprint_softness(config)
     suspended = set(exclude_fp_ids) if exclude_fp_ids else None
     hit, reason, diagnostics = fingerprint_library.query_with_diagnostics(
         db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended,
-        directional=directional, heading_deg=heading_deg)
+        directional=directional, heading_deg=heading_deg, heading_softness=softness)
     dir_hit = dir_reason = dir_diagnostics = None
     if heading_deg is not None:
         dir_hit, dir_reason, dir_diagnostics = fingerprint_library.query_with_diagnostics(
             db, pkg=package, beacons=matches, frozen=config["C"], exclude_fp_ids=suspended,
-            directional=True, heading_deg=heading_deg)
+            directional=True, heading_deg=heading_deg, heading_softness=softness)
         oracle_hit, oracle_reason, oracle_diagnostics, oracle_sector = (
             fingerprint_library.query_oracle(
                 db, pkg=package, beacons=matches, frozen=config["C"],
@@ -889,13 +898,13 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
         str(truth["floorId"]) if truth and truth.get("floorId") is not None else None
     )
     # 与 C 臂同口径：重放时排除测试点附近的指纹点，避免各臂评估不公平。
-    # advanced 的指纹部分按冻结配置记录的模式取向量（启用方向模式时同步切换）。
+    # advanced 的指纹向量源保持池化：方向全匹配只作用于指纹命中链路（§7.2/D17），
+    # 停用 sector_for_heading 在线筛选，预实验后再统一 advanced 的方向口径。
     fingerprint_mode = "directional" if directional else "pooled"
     fingerprint_rows = [
         row for row in load_fingerprint_rows(
             db, site_id=SITE, floor_id=floor_hint, version=config["C"]["libraryVersion"],
-            orientation=(fingerprint_library.sector_for_heading(heading_deg)
-                         if fingerprint_mode == "directional" else None),
+            orientation=None,
         )
         if suspended is None or row.fp_id not in suspended
     ]

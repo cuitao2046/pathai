@@ -790,12 +790,14 @@ class TestVersionsAndRollback:
         assert resp.json()["error"]["code"] == "VERSION_NOT_FOUND"
 
 
-#: 四向样例：A 在 N 最强（-60），B 在 E 最强（-60）；池化后两点同为 -75。
+#: 四向样例（§7.2 四向全匹配）：A 各扇区以 N=-60 最强；B 以 E=-66 最强。
+#: 两点池化均值同为 -75（池化不可分），扇区最小距离 A 0 dB vs B 6 dB
+#: （≥ 在线默认 minMargin 3 dB，方向模式可分）。
 SECTOR_RSSI = {
     "N": (-60, -90),
-    "E": (-70, -60),
+    "E": (-70, -66),
     "S": (-80, -70),
-    "W": (-90, -80),
+    "W": (-90, -74),
 }
 
 
@@ -836,7 +838,8 @@ class _Pkg:
 
 
 def _query(version: str, heading: float | None, *, directional: bool,
-           rssi: tuple[int, int, int] = (-60, -60, -60)):
+           rssi: tuple[int, int, int] = (-60, -60, -60),
+           softness: float = 0.0):
     """直接调用库函数（HTTP 查询不暴露 heading）：返回 (命中, 诊断)。"""
     from types import SimpleNamespace
 
@@ -852,7 +855,7 @@ def _query(version: str, heading: float | None, *, directional: bool,
             db, pkg=_Pkg(), beacons=matches,
             frozen={"libraryVersion": version, "minOverlap": 3, "maxRmse": 8.0,
                     "confidenceRmse": 20.0, "minConfidence": 0.55, "minMargin": 1.0},
-            directional=directional, heading_deg=heading)
+            directional=directional, heading_deg=heading, heading_softness=softness)
 
 
 def test_normalize_record_keeps_orientation():
@@ -956,17 +959,30 @@ class TestDirectionalQuery:
         legacy = _ingest(fp_client, _sector_library(index=1))
         assert legacy["coordinateFrameVersion"] is None
 
-    def test_directional_selects_nearest_sector(self, fp_client):
+    def test_directional_all_sector_takes_minimum_ignoring_heading(self, fp_client):
+        """§7.2 四向全匹配：四扇区距离取最小，heading 不再参与在线选择。"""
         summary = _ingest(fp_client, _sector_library())
         version = summary["version"]
-        # 朝北：A 的 N 扇区与实况完全一致。
-        north, _, north_diag = _query(version, 0, directional=True)
-        assert (north.fp_id, north.rmse_db) == ("G1-A", 0.0)
-        assert north_diag.direction["sector"] == "N"
-        # 朝东：B 的 E 扇区一致。
-        east, _, east_diag = _query(version, 90, directional=True)
-        assert (east.fp_id, east.rmse_db) == ("G1-B", 0.0)
-        assert east_diag.direction["sector"] == "E"
+        # 实况 = A 的 N 扇区（-60）恰好一致；无论 heading 指向哪，命中都是 A。
+        for heading in (0, 90, 180, 270, None):
+            hit, _, diag = _query(version, heading, directional=True)
+            assert (hit.fp_id, hit.rmse_db) == ("G1-A", 0.0), heading
+            assert diag.direction["mode"] == "all-sector"
+            assert diag.direction["softness"] == 0.0
+            assert "sector" not in diag.direction
+            assert diag.direction["pooledFallbackCount"] == 0
+
+    def test_directional_softness_penalty_can_flip_result(self, fp_client):
+        """朝向软约束（实验项）：λ>0 时 |wrap180(θ−h)|/180° 罚项参与评分。"""
+        summary = _ingest(fp_client, _sector_library())
+        version = summary["version"]
+        # 实况 = -62：A 的 N 扇区差 2 dB、B 的 E 扇区差 4 dB。heading=90（东）时
+        # λ=0 由 A 胜出；λ=6 时 A 被罚 3 dB，B（罚项 0）反超。
+        pure, _, _ = _query(version, 90, directional=True, rssi=(-62, -62, -62))
+        assert pure.fp_id == "G1-A"
+        penalized, _, _ = _query(version, 90, directional=True,
+                                 rssi=(-62, -62, -62), softness=6.0)
+        assert penalized.fp_id == "G1-B"
 
     def test_pooled_mode_is_orientation_agnostic(self, fp_client):
         """默认模式行为不变：四向混采后两点池化向量相同 → 统一超阈值不命中。"""
@@ -975,14 +991,14 @@ class TestDirectionalQuery:
         assert hit is None and reason == "rmse_too_large"
         assert diag.direction is None
 
-    def test_boundary_and_missing_heading_fall_back_to_pooled(self, fp_client):
+    def test_boundary_heading_no_longer_gates_selection(self, fp_client):
+        """§7.2：heading 处于扇区边界（±45°）或缺失都不再回退池化——四向全匹配不选扇区。"""
         summary = _ingest(fp_client, _sector_library())
         for heading in (45, None):
             hit, reason, diag = _query(summary["version"], heading, directional=True)
-            assert hit is None and reason == "rmse_too_large"
-            assert diag.direction["sector"] is None
-            # 全部候选回退池化向量。
-            assert diag.direction["pooledFallbackCount"] == 2
+            assert hit is not None and reason is None
+            assert hit.fp_id == "G1-A"
+            assert diag.direction["sectorRowCount"] == 8
 
     def test_old_library_without_sectors_falls_back_to_pooled(self, fp_client):
         summary = _ingest(
@@ -1037,7 +1053,8 @@ class TestDirectionalQuery:
 
 
 def test_directional_switch_changes_online_estimate(fp_app, fp_client, fp_headers):
-    """开关关闭：池化匹配（四向混采后回退三点）；开启：按 heading 命中正确点位。"""
+    """开关关闭：池化匹配（四向混采后回退三点）；开启：四向全匹配命中正确点位，
+    heading 是否携带不再影响结果（§7.2/D17）。"""
     _ingest(fp_client, _sector_library())
     live = [(BEACON_1[0], -60), (BEACON_2[0], -60), (BEACON_3[0], -60)]
     off = _estimate(fp_client, fp_headers, live, sequence=1, use_fp=True, heading=0)
@@ -1048,7 +1065,8 @@ def test_directional_switch_changes_online_estimate(fp_app, fp_client, fp_header
     on = _estimate(fp_client, fp_headers, live, sequence=2, use_fp=True, heading=0)
     assert on["positionSource"] == "fingerprint"
     assert on["fingerprint"]["fpId"] == "G1-A"
-    # heading 缺失：方向模式自动回退池化，与关闭时同解。
+    # heading 缺失：四向全匹配不依赖 heading，结果与携带 heading 时一致。
     missing = _estimate(fp_client, fp_headers, live, sequence=3, use_fp=True)
-    assert missing["positionSource"] == "trilateration"
+    assert missing["positionSource"] == "fingerprint"
+    assert missing["fingerprint"]["fpId"] == "G1-A"
 

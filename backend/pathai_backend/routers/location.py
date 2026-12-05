@@ -211,16 +211,16 @@ def estimate(
 
     # 指纹库优先：命中阈值（重叠/RMSE/置信度/与次优差距）由服务层判定；
     # 未启用开关时完全不触达指纹库，行为与旧版一致。
-    # 方向模式（默认关闭）：按客户端上报的地图系 heading 选最近扇区；
-    # 开关关闭或 heading 缺失时保持池化匹配，行为逐字节不变。
+    # 方向模式（默认关闭）：四向全匹配（§7.2/D17），候选点四扇区距离取最小，
+    # 不再按 heading 选扇区；heading 仅作为朝向软约束实验项的输入（默认 λ=0 不启用）。
     directional = (frozen_fingerprint_directional(config) if config is not None
                    else settings.location_fp_directional_enabled)
     heading_deg = None
     if body.imu is not None and body.imu.headingDeg is not None:
         heading_deg = float(body.imu.headingDeg) % 360.0
-    fingerprint_orientation = (
-        fingerprint_library.sector_for_heading(heading_deg) if directional else None
-    )
+    # advanced 的指纹向量源保持池化：方向全匹配只作用于指纹命中链路，
+    # 停用 sector_for_heading 在线筛选（预实验后再统一 advanced 的方向口径）。
+    fingerprint_orientation = None
     fp_match: fingerprint_library.FingerprintMatch | None = None
     estimate = None
     fallback_reason: str | None = None

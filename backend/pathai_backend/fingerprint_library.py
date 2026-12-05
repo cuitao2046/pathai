@@ -969,6 +969,11 @@ def _candidate(rmse: float, row: Any, overlap: int,
             "rmseDb": round(rmse, 3), "overlap": overlap, "coverage": round(coverage, 3)}
 
 
+def wrap180(deg: float) -> float:
+    """环形夹角归一到 (-180, 180]。"""
+    return (float(deg) + 180.0) % 360.0 - 180.0
+
+
 def _diagnostics(library_version: str | None, live_count: int, excluded_count: int,
                  scored: list, reason: str | None, confidence: float | None = None,
                  margin: float | None = None,
@@ -996,6 +1001,8 @@ def _match(
     collect_diagnostics: bool,
     directional: bool = False,
     heading_deg: float | None = None,
+    heading_softness: float = 0.0,
+    sector_filter: str | None = None,
 ) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics | None]:
     active = (session.get(FingerprintLibraryVersion, frozen["libraryVersion"])
               if frozen else active_version(session, site_id))
@@ -1028,35 +1035,41 @@ def _match(
         )
     ).all()
     direction_info: dict[str, Any] | None = None
+    by_fp: dict[str, dict[str, Any]] = {}
     if directional:
-        # 方向模式：按地图系 heading 选最近扇区；缺该扇区的点位回退池化向量，
+        # §7.2/D17 四向全匹配：候选点距离取四扇区最小 D_p = min_θ D_{p,θ}，
+        # 停用 sector_for_heading 在线筛选；无扇区向量的点位回退池化向量，
         # 保证候选集与池化模式一致（差异只来自向量本身，便于 A/B 归因）。
-        sector = sector_for_heading(heading_deg)
+        # 朝向软约束（实验项）：S_p = min_θ [D_{p,θ} + λ·|wrap180(θ−h)|/180°]，
+        # 默认 λ=0 退化为纯全匹配；heading 仅在 λ>0 时参与评分。
         sector_rows = session.scalars(
             select(FingerprintLibrarySector).where(
                 FingerprintLibrarySector.version == active.version
             )
         ).all()
-        by_fp = {row.fp_id: row for row in sector_rows if row.orientation == sector}
-        chosen = []
-        fallback = 0
-        for row in rows:
-            sector_row = by_fp.get(row.fp_id)
-            if sector_row is not None:
-                chosen.append(sector_row)
-            else:
-                chosen.append(row)
-                fallback += 1
-        rows = chosen
+        for srow in sector_rows:
+            by_fp.setdefault(srow.fp_id, {})[srow.orientation] = srow
         direction_info = {
             "enabled": True,
+            "mode": "all-sector" if sector_filter is None else f"sector-{sector_filter}",
             "headingDeg": None if heading_deg is None else round(float(heading_deg) % 360.0, 3),
-            "sector": sector,
-            "sectorRowCount": len(by_fp),
-            "pooledFallbackCount": fallback,
+            "softness": heading_softness,
+            "sectorRowCount": len(sector_rows),
+            "pooledFallbackCount": sum(1 for row in rows if row.fp_id not in by_fp),
         }
     excluded_count = (sum(1 for row in rows if row.fp_id in exclude_fp_ids)
                       if exclude_fp_ids else 0)
+
+    def _vector_score(vector: dict[str, Any]) -> tuple[float, int, float] | None:
+        common = [key for key in live if key in vector]
+        if len(common) < min_overlap:
+            return None
+        rmse = (
+            sum((live[key] - float(vector[key])) ** 2 for key in common) / len(common)
+        ) ** 0.5
+        coverage = len(common) / max(1, min(len(live), len(vector)))
+        return rmse, len(common), coverage
+
     best: tuple[float, Any, int, float] | None = None
     scored: list[tuple[float, Any, int, float]] = []
     second_rmse = float("inf")
@@ -1065,22 +1078,43 @@ def _match(
             continue
         if exclude_fp_ids and row.fp_id in exclude_fp_ids:
             continue
-        stored = json.loads(row.vector_json)
-        common = [key for key in live if key in stored]
-        if len(common) < min_overlap:
+        options: list[tuple[float, Any, int, float]] = []
+        if directional:
+            sector_map = by_fp.get(row.fp_id, {})
+            if sector_filter is not None:
+                sector_map = {sector_filter: sector_map[sector_filter]} \
+                    if sector_filter in sector_map else {}
+            if sector_map:
+                # 有扇区向量的点：四向取最小（sector_filter 时仅指定扇区）。
+                for orientation, srow in sector_map.items():
+                    item = _vector_score(json.loads(srow.vector_json))
+                    if item is None:
+                        continue
+                    rmse, overlap_n, coverage = item
+                    penalty = 0.0
+                    if heading_softness > 0 and heading_deg is not None:
+                        penalty = heading_softness * abs(
+                            wrap180(heading_deg - ORIENTATION_DEGREES[orientation])) / 180.0
+                    options.append((rmse + penalty, srow, overlap_n, coverage))
+            else:
+                item = _vector_score(json.loads(row.vector_json))
+                if item is not None:
+                    options.append((item[0], row, item[1], item[2]))
+        else:
+            item = _vector_score(json.loads(row.vector_json))
+            if item is not None:
+                options.append((item[0], row, item[1], item[2]))
+        if not options:
             continue
-        rmse = (
-            sum((live[key] - float(stored[key])) ** 2 for key in common) / len(common)
-        ) ** 0.5
-        coverage = len(common) / max(1, min(len(live), len(stored)))
+        point_best = min(options, key=lambda option: option[0])
         if collect_diagnostics:
-            scored.append((rmse, row, len(common), coverage))
-        if best is None or rmse < best[0]:
+            scored.append(point_best)
+        if best is None or point_best[0] < best[0]:
             if best is not None:
                 second_rmse = min(second_rmse, best[0])
-            best = (rmse, row, len(common), coverage)
+            best = point_best
         else:
-            second_rmse = min(second_rmse, rmse)
+            second_rmse = min(second_rmse, point_best[0])
 
     if best is None:
         return None, "no_overlap", (
@@ -1122,16 +1156,19 @@ def query(
     min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB,
     directional: bool = False,
     heading_deg: float | None = None,
+    heading_softness: float = 0.0,
 ) -> tuple[FingerprintMatch | None, str | None]:
     """返回 (命中, 未命中原因)。原因用于客户端/日志解释降级。
 
-    `directional=True` 时按地图系 heading 选最近扇区；heading 缺失或处于
-    扇区边界时自动回退池化，行为与默认模式一致。
+    `directional=True` 为四向全匹配（§7.2/D17）：候选点四扇区距离取最小，
+    不再按 heading 选扇区；`heading_softness`（λ，默认 0）为朝向软约束实验项。
+    无扇区向量的点位自动回退池化，行为与默认模式一致。
     """
     match, reason, _ = _match(
         session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
         frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=None,
-        collect_diagnostics=False, directional=directional, heading_deg=heading_deg)
+        collect_diagnostics=False, directional=directional, heading_deg=heading_deg,
+        heading_softness=heading_softness)
     return match, reason
 
 
@@ -1147,12 +1184,15 @@ def query_with_diagnostics(
     exclude_fp_ids: set[str] | None = None,
     directional: bool = False,
     heading_deg: float | None = None,
+    heading_softness: float = 0.0,
+    sector_filter: str | None = None,
 ) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics]:
     """离线评估用查询：支持挂起库（排除指定 FP 点）并返回最佳候选诊断。"""
     match, reason, diagnostics = _match(
         session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
         frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=exclude_fp_ids,
-        collect_diagnostics=True, directional=directional, heading_deg=heading_deg)
+        collect_diagnostics=True, directional=directional, heading_deg=heading_deg,
+        heading_softness=heading_softness, sector_filter=sector_filter)
     assert diagnostics is not None  # collect_diagnostics=True 保证非空
     return match, reason, diagnostics
 
@@ -1168,7 +1208,7 @@ def query_oracle(
     min_margin_db: float = DEFAULT_FINGERPRINT_MIN_MARGIN_DB,
     exclude_fp_ids: set[str] | None = None,
 ) -> tuple[FingerprintMatch | None, str | None, MatchDiagnostics, str | None]:
-    """离线 oracle（上界）：四个扇区各查一次，取最佳 RMSE 的一组。
+    """离线 oracle（上界）：强制按单个扇区向量匹配，取最佳 RMSE 的朝向。
 
     仅用于重放评估，回答「若朝向判断完全正确，方向信息最多值多少」，
     不参与任何在线选择，也不进入方案排名。
@@ -1178,7 +1218,7 @@ def query_oracle(
         match, reason, diagnostics = query_with_diagnostics(
             session, pkg=pkg, beacons=beacons, site_id=site_id, floor_hint=floor_hint,
             frozen=frozen, min_margin_db=min_margin_db, exclude_fp_ids=exclude_fp_ids,
-            directional=True, heading_deg=ORIENTATION_DEGREES[orientation])
+            directional=True, sector_filter=orientation)
         rmse = (match.rmse_db if match is not None
                 else diagnostics.best["rmseDb"] if diagnostics.best
                 else float("inf"))

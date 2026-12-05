@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""四向指纹方向模式离线评估：同一批 T4 段上比较池化 / 方向 / oracle 的匹配质量。
+"""四向指纹方向模式离线评估：同一批 T4 段上比较池化 / 四向全匹配 / 软约束 / oracle。
 
 用途：在正式 T6（静态四向对比）数据到位前，先用已有 T4 采集段自举判断
 「朝向信息是否带来增益」。口径与 `/field/replay` 的 T6 一致：
@@ -7,10 +7,15 @@
 - 用全部 T4 段在内存库里重建指纹库（同时写入池化点与四向扇区）；
 - 每个 T4 段整体作为一个测试检查点（整段中位 RSSI → 实况向量）；
 - 挂起库半径 1.5 m，排除测试点自身的指纹点，测的是向邻点泛化；
-- 三条臂：
-  - pooled：默认池化匹配（线上 C 的现状）；
-  - directional：按该段朝向选最近扇区（线上开关开启后的行为）；
-  - oracle：四扇区取最佳 RMSE（离线上界，不参与方案排名）。
+- 四条臂（§7.2/D17）：
+  - pooled：默认池化匹配（线上 C 的现状与回退路径）；
+  - directional：四向全匹配，候选点四扇区距离取最小（不依赖 heading，λ=0）；
+  - soft：四向全匹配 + 朝向软约束（`--softness`，λ>0 实验项）；
+  - oracle：强制按单一扇区匹配取最佳 RMSE（离线上界，不参与方案排名）。
+
+段方向标签按 `headingSource` 透传（缺省视为 compass-legacy 仅池化）；
+`--legacy-as-manual` 可把旧段临时视为 manual-wall 用于折半自举——旧标签来自
+罗盘门禁、不可证伪，该模式结果只用于 sanity check，不进结论。
 
 只读访问线上库，不写任何指纹库版本。
 
@@ -81,7 +86,8 @@ def _iso(timestamp_ms: int) -> str:
 
 
 def build_export(segments: list[dict], plans: dict[str, dict], pkg: Any,
-                 parity: int | None = None) -> tuple[dict, dict]:
+                 parity: int | None = None, legacy_as_manual: bool = False
+                 ) -> tuple[dict, dict]:
     """FP 段 → 入库载荷；返回 (载荷, 测试点真值)。口径与 build_fingerprint_library 一致。
 
     `parity` 用于折半自检：只取帧序号奇偶性匹配的帧建库，另一组帧作测试，
@@ -115,10 +121,15 @@ def build_export(segments: list[dict], plans: dict[str, dict], pkg: Any,
                             "rssi": statistics.median(values), "n": len(values)})
         truth[segment["pointId"]] = {"floorId": point["floorId"],
                                      "x": point["x"], "y": point["y"]}
+        heading_source = segment.get("headingSource")
+        if legacy_as_manual and heading_source != "manual-wall":
+            heading_source = "manual-wall"
         records.append({
             "fpId": point["pointId"], "coordinates": [point["x"], point["y"]],
             "floor": point["floorId"], "collectedAt": _iso(segment["startedAtEpoch"]),
-            "orientation": segment["orientation"], "beacons": beacons,
+            "orientation": segment["orientation"],
+            "headingSource": heading_source or "compass-legacy",
+            "beacons": beacons,
         })
     payload = {"type": fingerprint_library.FP_EXPORT_TYPE,
                "schemaVersion": fingerprint_library.FP_EXPORT_SCHEMA,
@@ -164,14 +175,16 @@ def _summary(values: list[float]) -> dict:
 
 
 def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
-             split_halves: bool = False, library_parity: int = 0) -> dict:
+             split_halves: bool = False, library_parity: int = 0,
+             softness: float = 0.5, legacy_as_manual: bool = False) -> dict:
     pkg, _digest = load_map_package(map_path)
     segments, plans = _load_segments(db_path)
     if not segments:
         raise SystemExit("没有可用的 T4（FP）完整段")
     library_parity_value = library_parity if split_halves else None
     test_parity = 1 - library_parity if split_halves else None
-    payload, truth = build_export(segments, plans, pkg, library_parity_value)
+    payload, truth = build_export(segments, plans, pkg, library_parity_value,
+                                  legacy_as_manual)
     content = json.dumps(payload, ensure_ascii=False)
 
     init_engine("sqlite://")
@@ -199,22 +212,30 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
                     points=[(point_truth["floorId"], point_truth["x"], point_truth["y"])],
                     radius_m=suspend_radius_m)
                 observations = _rssi_vector(segment, pkg, test_parity)
+                suspended_ids = set(suspended)
                 pooled, pooled_reason, _ = fingerprint_library.query_with_diagnostics(
                     db, pkg=pkg, beacons=observations, frozen=frozen,
-                    exclude_fp_ids=set(suspended))
-                heading = fingerprint_library.ORIENTATION_DEGREES[segment["orientation"]]
+                    exclude_fp_ids=suspended_ids)
+                # 四向全匹配：不依赖 heading（λ=0）。
                 directional, dir_reason, _ = fingerprint_library.query_with_diagnostics(
                     db, pkg=pkg, beacons=observations, frozen=frozen,
-                    exclude_fp_ids=set(suspended), directional=True, heading_deg=heading)
+                    exclude_fp_ids=suspended_ids, directional=True)
+                # 软约束臂：按该段朝向施加 λ·|wrap180(θ−h)|/180° 罚项（实验项）。
+                heading = fingerprint_library.ORIENTATION_DEGREES[segment["orientation"]]
+                soft, soft_reason, _ = fingerprint_library.query_with_diagnostics(
+                    db, pkg=pkg, beacons=observations, frozen=frozen,
+                    exclude_fp_ids=suspended_ids, directional=True,
+                    heading_deg=heading, heading_softness=softness)
                 oracle, oracle_reason, _, oracle_sector = fingerprint_library.query_oracle(
                     db, pkg=pkg, beacons=observations, frozen=frozen,
-                    exclude_fp_ids=set(suspended))
+                    exclude_fp_ids=suspended_ids)
                 rows.append({
                     "pointId": point_id, "orientation": segment["orientation"],
                     "suspended": suspended, "oracleSector": oracle_sector,
                     "arms": {
                         "pooled": _arm(pooled, pooled_reason, observations, point_truth),
                         "directional": _arm(directional, dir_reason, observations, point_truth),
+                        "soft": _arm(soft, soft_reason, observations, point_truth),
                         "oracle": _arm(oracle, oracle_reason, observations, point_truth),
                     },
                 })
@@ -222,7 +243,8 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
         dispose_engine()
 
     report = {"libraryVersion": version, "suspendRadiusM": suspend_radius_m,
-              "splitHalves": split_halves,
+              "splitHalves": split_halves, "softness": softness,
+              "legacyAsManual": legacy_as_manual,
               "records": len(payload["records"]), "checkpoints": len(rows),
               "overall": _aggregate(rows), "byOrientation": {}}
     for orientation in fingerprint_library.ORIENTATIONS:
@@ -232,9 +254,12 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
     return report
 
 
+ARMS = ("pooled", "directional", "soft", "oracle")
+
+
 def _aggregate(rows: list[dict]) -> dict:
     result = {}
-    for name in ("pooled", "directional", "oracle"):
+    for name in ARMS:
         arms = [row["arms"][name] for row in rows]
         hits = [arm for arm in arms if arm.matched]
         hit_errors = [arm.error_m for arm in hits if arm.error_m is not None]
@@ -269,7 +294,7 @@ def _print(report: dict) -> None:
     for scope, block in (("全部", report["overall"]),
                          *((f"朝向 {key}", value) for key, value in report["byOrientation"].items())):
         print(f"\n[{scope}]")
-        for name in ("pooled", "directional", "oracle"):
+        for name in ARMS:
             data = block[name]
             print(f"  {name:<11} 命中率 {data['matchRate']} · 命中均误差 "
                   f"{data['hitError']['mean']} m · 中位 {data['hitError']['median']} m"
@@ -287,6 +312,11 @@ def main() -> None:
                         help="折半自检：奇偶帧分别用于建库与测试，避免同段泄漏")
     parser.add_argument("--library-parity", type=int, choices=(0, 1), default=0,
                         help="折半自检时用于建库的帧序号奇偶性（测试用另一半）")
+    parser.add_argument("--softness", type=float, default=0.5,
+                        help="软约束臂的 λ（实验项；罚项 = λ·|wrap180(θ−h)|/180°）")
+    parser.add_argument("--legacy-as-manual", action="store_true",
+                        help="把旧段（compass-legacy）临时视为 manual-wall 建库，"
+                             "仅用于折半自举 sanity check，不进结论")
     parser.add_argument("--out", type=Path, default=None, help="可选：输出 JSON 报告路径")
     args = parser.parse_args()
 
@@ -298,7 +328,7 @@ def main() -> None:
             raise SystemExit(f"找不到地图包：{maps_dir}")
         map_path = candidates[-1]
     report = evaluate(args.db, map_path, args.suspend_radius_m, args.split_halves,
-                      args.library_parity)
+                      args.library_parity, args.softness, args.legacy_as_manual)
     _print(report)
     if args.out is not None:
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
