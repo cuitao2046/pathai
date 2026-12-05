@@ -63,9 +63,10 @@
         </view>
         <view wx:if="{{!selectedWalls.length}}" class="muted">该点暂无测距参考墙</view>
         <view wx:if="{{directionProgress}}" class="muted" aria-live="polite">{{directionProgress}}</view>
+        <view wx:if="{{selectedPointComplete && taskIndex === 1}}" class="muted">该点四向已完成，可重新采集一轮；建库时同朝向取最新一轮。</view>
         <view class="row point-menu-actions">
-          <button class="primary" disabled="{{busy || needsRetry || selectedPointComplete}}" bindtap="onStart">
-            {{selectedPointComplete ? '已完成' : directionCompleted > 0 ? '继续补采' : '开始采集'}}
+          <button class="primary" disabled="{{busy || needsRetry || (selectedPointComplete && taskIndex !== 1)}}" bindtap="onStart">
+            {{selectedPointComplete ? (taskIndex === 1 ? '重新采集' : '已完成') : directionCompleted > 0 ? '继续补采' : '开始采集'}}
           </button>
           <button class="secondary" disabled="{{busy || selectedPointComplete}}" bindtap="onSkip">跳过此点</button>
         </view>
@@ -97,10 +98,10 @@
     <block wx:if="{{tab === 0 && phase !== 'idle'}}">
       <view class="panel countdown" aria-live="polite">{{remaining}}</view>
       <view wx:if="{{phase === 'prepare' && headingTarget}}" class="panel">
-        <view class="row"><text>目标方向 {{headingTarget}}</text><text>当前朝向 {{headingCurrent || '—'}}</text></view>
-        <view class="muted">{{headingStatus}}</view>
-        <view class="muted">手机平放，顶部朝向你面向的方向。</view>
-        <button wx:if="{{headingManual}}" class="primary" bindtap="onConfirmPreparationHeading">已面向{{headingTarget}}，开始准备</button>
+        <view class="row"><text>目标方向 {{headingTarget}}</text><text class="muted">方位示意：上=北 · 右=东 · 下=南 · 左=西</text></view>
+        <view class="muted">请面向{{headingTarget}}{{headingHint ? '（参照：' + headingHint + '）' : '（面向该方向的墙面或走廊轴线）'}}。</view>
+        <view class="muted">手机与导航持握一致（手持、顶部朝前），高度约 1.2 米。</view>
+        <button class="primary" bindtap="onConfirmHeading">已面向{{headingTarget}}，开始采集</button>
       </view>
       <view wx:if="{{phase === 'record'}}" class="panel">
         <view class="row"><text>{{checkpointText}}</text><text>已录 {{frames}} 条 RSSI</text></view>

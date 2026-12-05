@@ -305,6 +305,13 @@ def _normalize_record(raw: Any) -> dict[str, Any]:
     orientation = normalize_orientation(raw.get("orientation"))
     if orientation is not None:
         normalized["orientation"] = orientation
+    # §7.2/D17 方向标签来源（可选）：仅 manual-wall 段允许生成方向扇区；
+    # 旧导出缺失 → 视为 compass-legacy（仅池化），保持内容哈希口径不变。
+    heading_source = raw.get("headingSource")
+    if isinstance(heading_source, str) and heading_source in (
+        "manual-wall", "compass-legacy", "unknown"
+    ):
+        normalized["headingSource"] = heading_source
     # 采集时的网格/参数版本（可选）：用于入库版本追溯
     for field in ("gridVersion", "paramsVersion"):
         value = raw.get(field)
@@ -431,6 +438,7 @@ def _version_summary(
         "mapVersion": row.map_version,
         "gridVersion": row.grid_version,
         "paramsVersion": row.params_version,
+        "coordinateFrameVersion": row.coordinate_frame_version,
         "sourceFileName": row.source_file_name,
         "createdAt": datetime.fromtimestamp(
             row.created_at_epoch, tz=timezone.utc
@@ -465,7 +473,8 @@ def _aggregate_points(
     """按点聚合：返回 (池化点, 四向扇区)。
 
     - 池化点始终生成，默认查询行为与旧版本一致；
-    - 扇区仅在记录带 orientation 时生成（同点位同朝向取中位 RSSI）；
+    - 扇区仅由 `headingSource='manual-wall'` 的记录生成（§7.2/D17，同点位同朝向取
+      中位 RSSI）；compass-legacy/旧数据（无标记）只进池化点，禁止写入扇区表。
       旧数据没有朝向 → 扇区为空，方向模式查询自动回退池化。
     """
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -492,12 +501,13 @@ def _aggregate_points(
                 "vector": vector,
             }
         )
-        # 扇区：按朝向分组，同一朝向多条记录取中位 RSSI。
+        # 扇区：仅人工对齐段，按朝向分组，同一朝向多条记录取中位 RSSI。
         by_orientation: dict[str, list[dict[str, Any]]] = {}
         for item in items:
             orientation = item.get("orientation")
-            if orientation is not None:
-                by_orientation.setdefault(orientation, []).append(item)
+            if orientation is None or item.get("headingSource") != "manual-wall":
+                continue
+            by_orientation.setdefault(orientation, []).append(item)
         for orientation, sector_items in by_orientation.items():
             sector_buckets: dict[str, list[float]] = {}
             for item in sector_items:
@@ -723,6 +733,8 @@ def ingest_export(
         params_version=str(payload["paramsVersion"])[:40]
         if payload.get("paramsVersion")
         else _dominant_version(records, "paramsVersion"),
+        # §7.2：坐标系版本（CAD +X=东、+Y=北）随库保存；旧导出缺省为 None。
+        coordinate_frame_version=str(payload.get("coordinateFrameVersion") or "")[:40] or None,
         created_at_epoch=now,
     )
     session.add(row)

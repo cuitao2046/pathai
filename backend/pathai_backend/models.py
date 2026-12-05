@@ -389,6 +389,8 @@ class FingerprintLibraryVersion(Base):
     map_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     grid_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     params_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    #: §7.2 坐标系版本（CAD +X=东、+Y=北）；方向扇区的方向语义以此为准，旧导出缺省 None。
+    coordinate_frame_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at_epoch: Mapped[int] = mapped_column(Integer, nullable=False)
     #: 四类计数：record_count（本版最终条数）= inserted + updated + retained；
     #: previous_count 为上一 active 版本条数，配合 deleted 可完整复算变更。

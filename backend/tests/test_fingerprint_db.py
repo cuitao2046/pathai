@@ -89,6 +89,7 @@ def _payload(
     mode: str | None = None,
     replace_floors: list[str] | None = None,
     schema: str = "1.2.0",
+    coordinate_frame: str | None = None,
 ) -> dict:
     payload = {
         "schemaVersion": schema,
@@ -112,6 +113,8 @@ def _payload(
         payload["mode"] = mode
     if replace_floors is not None:
         payload["replaceFloors"] = replace_floors
+    if coordinate_frame is not None:
+        payload["coordinateFrameVersion"] = coordinate_frame
     return payload
 
 
@@ -146,10 +149,12 @@ def fp_headers(fp_client) -> dict[str, str]:
     return {"Authorization": f"Bearer {resp.json()['accessToken']}"}
 
 
-def _ingest(client, records: list[dict], file_name: str = "fp.json") -> dict:
+def _ingest(client, records: list[dict], file_name: str = "fp.json",
+            coordinate_frame: str | None = None) -> dict:
+    payload = _payload(records, coordinate_frame=coordinate_frame)
     resp = client.post(
         INGEST_URL,
-        json={"fileName": file_name, "content": _json_dump(_payload(records)), "operator": "tester"},
+        json={"fileName": file_name, "content": _json_dump(payload), "operator": "tester"},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -797,6 +802,8 @@ SECTOR_RSSI = {
 def _sector_record(fp_id: str, coords: list[float], orientation: str, base: int) -> dict:
     record = _record(fp_id, (base, base, base), coords=coords)
     record["orientation"] = orientation
+    # §7.2/D17：仅 manual-wall 段生成方向扇区。
+    record["headingSource"] = "manual-wall"
     return record
 
 
@@ -863,6 +870,20 @@ def test_normalize_record_keeps_orientation():
     assert "orientation" not in _normalize_record(record)
 
 
+def test_normalize_record_keeps_manual_wall_heading_source():
+    from pathai_backend.fingerprint_library import _normalize_record
+
+    record = _record("G1-001", (-60, -65, -70))
+    record["orientation"] = "N"
+    record["headingSource"] = "manual-wall"
+    assert _normalize_record(record)["headingSource"] == "manual-wall"
+    record["headingSource"] = "invalid-source"
+    assert "headingSource" not in _normalize_record(record)
+    # 旧导出缺省：不新增字段，聚合时视为 compass-legacy（仅池化）。
+    del record["headingSource"]
+    assert "headingSource" not in _normalize_record(record)
+
+
 @pytest.mark.parametrize(
     ("heading", "expected"),
     [(0, "N"), (20, "N"), (355, "N"), (90, "E"), (100, "E"), (180, "S"), (270, "W")],
@@ -893,6 +914,47 @@ class TestDirectionalQuery:
         assert len(points) == 2
         assert len(sectors) == 8
         assert {row.orientation for row in sectors} == {"N", "E", "S", "W"}
+
+    def test_legacy_orientation_records_are_pooled_only(self, fp_client):
+        """§7.2/D17：带 orientation 但无 headingSource 的旧段只进池化，不写扇区表。"""
+        from pathai_backend.database import session_scope
+        from pathai_backend.models import FingerprintLibrarySector
+
+        records = _sector_library()
+        for record in records:
+            del record["headingSource"]
+        summary = _ingest(fp_client, records)
+        with session_scope() as db:
+            sectors = db.query(FingerprintLibrarySector).filter_by(
+                version=summary["version"]).all()
+        assert sectors == []
+
+    def test_compass_legacy_records_are_pooled_only(self, fp_client):
+        from pathai_backend.database import session_scope
+        from pathai_backend.models import FingerprintLibrarySector
+
+        records = _sector_library()
+        for record in records:
+            record["headingSource"] = "compass-legacy"
+        summary = _ingest(fp_client, records)
+        with session_scope() as db:
+            sectors = db.query(FingerprintLibrarySector).filter_by(
+                version=summary["version"]).all()
+        assert sectors == []
+
+    def test_coordinate_frame_version_is_saved_and_reported(self, fp_client):
+        from pathai_backend.database import session_scope
+        from pathai_backend.models import FingerprintLibraryVersion
+
+        summary = _ingest(fp_client, _sector_library(), file_name="fp-cf.json",
+                          coordinate_frame="cad-enu-2026-12-05")
+        assert summary["coordinateFrameVersion"] == "cad-enu-2026-12-05"
+        with session_scope() as db:
+            row = db.get(FingerprintLibraryVersion, summary["version"])
+        assert row.coordinate_frame_version == "cad-enu-2026-12-05"
+        # 旧导出缺省 → None。
+        legacy = _ingest(fp_client, _sector_library(index=1))
+        assert legacy["coordinateFrameVersion"] is None
 
     def test_directional_selects_nearest_sector(self, fp_client):
         summary = _ingest(fp_client, _sector_library())

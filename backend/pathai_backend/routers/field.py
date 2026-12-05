@@ -70,6 +70,9 @@ FINGERPRINT_MIN_DURATION_MS = 12_000
 FINGERPRINT_LEGACY_DURATION_MS = 30_000
 #: 重放时的「挂起库」半径：距 ST/T8 测试点过近的 FP 点会被排除，避免精度虚高。
 DEFAULT_SUSPEND_RADIUS_M = 1.5
+#: §7.2 坐标系版本：CAD +X=东、+Y=北（建筑正南正北）。现场一次性核对 CAD 北与
+#: 物理北一致后更新该值；随指纹库 coordinateFrameVersion 落库，供方向扇区审计。
+COORDINATE_FRAME_VERSION = "cad-enu-2026-12-05"
 #: 导出端分析配置版本（写入导出 manifest，与分析工具版本相互独立）。
 EXPORT_METRIC_VERSION = "1.0"
 ANALYSIS_JUMP_THRESHOLD_M = 3.0
@@ -173,6 +176,13 @@ class Segment(BaseModel):
     status: Literal["complete", "suspect", "aborted"]
     reason: str = Field(default="", max_length=200)
     retryOf: RecordId | None = None
+    #: 方向标签来源（spec §7.2/D17）：旧客户端不发送 → None，建库视为 compass-legacy。
+    headingSource: Literal["manual-wall", "compass-legacy", "unknown"] | None = None
+    #: 罗盘静默诊断（仅记录，不参与标签/门禁/建库判定）。
+    compassHeading: float | None = Field(default=None, ge=0, lt=360)
+    compassStd: float | None = Field(default=None, ge=0, le=180)
+    #: 采集时手机高度（m），新客户端固定 1.2。
+    deviceHeightM: float | None = Field(default=None, gt=0, le=3)
     rssi: list[Frame] = Field(max_length=30000)
     checkpoints: list[Checkpoint] = Field(default_factory=list, max_length=50)
     navigation: list[dict] = Field(default_factory=list, max_length=4000)
@@ -365,7 +375,8 @@ def _reused_fingerprint_segments(
     matching = {point["pointId"] for point in source["points"]
                 if target_by_id.get(point["pointId"]) == truth(point)}
     selected = {}
-    for row in sorted(_plan_segment_rows(source, rows), key=lambda row: row["startedAtEpoch"]):
+    # 同点同朝向取最新一段：已采点位重新采集后，沿用清单也应带上重采数据。
+    for row in sorted(_plan_segment_rows(source, rows), key=lambda row: row["startedAtEpoch"], reverse=True):
         if (row["pointId"] in matching and row["status"] == "complete"
                 and len(_vectors(row["rssi"], catalog)) >= 3):
             selected.setdefault((row["pointId"], row["orientation"]), row["segmentId"])
@@ -649,8 +660,12 @@ def _sample_rows(db: Session, body: PublishSamplesRequest, task: str):
                 continue
             key = (row["planId"], row["pointId"], 1 if task == "CAL" else row["orientation"])
             previous = selected.get(key)
-            order = (row["part"] if task == "CAL" else 0, row["startedAtEpoch"])
-            if previous is None or order < (previous["part"] if task == "CAL" else 0, previous["startedAtEpoch"]):
+            if task == "CAL":
+                order = (row["part"], row["startedAtEpoch"])
+                if previous is None or order < (previous["part"], previous["startedAtEpoch"]):
+                    selected[key] = row
+            # T4 支持已采点位重新采集：同点同朝向有多段时以最新一段为准（旧段仍保留可审计）。
+            elif previous is None or row["startedAtEpoch"] >= previous["startedAtEpoch"]:
                 selected[key] = row
     missing = []
     for plan_id, plan in plans.items():
@@ -776,9 +791,12 @@ def build_fingerprint_library(body: PublishSamplesRequest, request: Request, db:
                         "collectedAt": _iso(row["startedAtEpoch"]), "paramsVersion": row["paramsVersion"],
                         # T4 四向采集：每段一个朝向，入库后同时生成池化向量与扇区向量。
                         "orientation": row["orientation"],
+                        # §7.2/D17：仅 manual-wall 段生成方向扇区；旧段缺省视为 compass-legacy（仅池化）。
+                        "headingSource": row.get("headingSource") or "compass-legacy",
                         "beacons": beacons})
     content = json.dumps({"type": fingerprint_library.FP_EXPORT_TYPE, "schemaVersion": "1.3.0",
                           "mapVersion": body.mapVersion, "dataset": "field-T4",
+                          "coordinateFrameVersion": COORDINATE_FRAME_VERSION,
                           "mode": "replaceFloor", "replaceFloors": sorted({r["floor"] for r in records}),
                           "records": records}, ensure_ascii=False)
     try:

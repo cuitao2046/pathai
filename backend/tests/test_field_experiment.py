@@ -15,7 +15,8 @@ from pathai_backend.map_repository import MapRepository
 
 from pathai_backend.database import session_scope
 from pathai_backend.models import (
-    AnonymousSubject, CalibrationActivePointer, ClientPermission, LocationParamVersion,
+    AnonymousSubject, CalibrationActivePointer, ClientPermission, FingerprintLibraryPointer,
+    FingerprintLibraryRecord, LocationParamVersion,
 )
 from tools.analyze_field_experiment import analyze, replay_metrics, turn_reference_timing, uturn_timing
 
@@ -712,6 +713,33 @@ def test_segment_checkpoint_accepts_optional_heading():
     assert Checkpoint(t=START, pointId="CP1", headingDeg=92.5).headingDeg == 92.5
 
 
+def test_segment_accepts_heading_source_and_compass_diagnostics():
+    """§7.2/D17：新客户端段带 headingSource/罗盘诊断/手机高度；旧客户端缺省仍可上传。"""
+    from pathai_backend.routers.field import Segment
+
+    base = dict(segmentId="s-1", runId="r-1", task="FP", batch="b", pointId="FP-1-C01",
+                part=1, orientation="N", startedAtEpoch=START, endedAtEpoch=START + 30_000,
+                mapVersion=VERSION, paramsVersion="p0", deviceId="d-1", status="suspect")
+    # 旧客户端：全缺省。
+    legacy = Segment(rssi=[], **base)
+    assert legacy.headingSource is None
+    assert legacy.compassHeading is None and legacy.compassStd is None
+    assert legacy.deviceHeightM is None
+    # 新客户端：manual-wall + 罗盘诊断。
+    row = Segment(rssi=[], headingSource="manual-wall", compassHeading=17.5,
+                  compassStd=6.2, deviceHeightM=1.2, **base)
+    assert row.headingSource == "manual-wall"
+    assert row.compassHeading == 17.5 and row.compassStd == 6.2
+    assert row.deviceHeightM == 1.2
+    # 非法来源 / 越界诊断值拒绝。
+    with pytest.raises(ValueError):
+        Segment(rssi=[], headingSource="gyro-only", **base)
+    with pytest.raises(ValueError):
+        Segment(rssi=[], compassHeading=360, **base)
+    with pytest.raises(ValueError):
+        Segment(rssi=[], deviceHeightM=0, **base)
+
+
 def test_replay_metrics_counts_wrong_floor():
     """errorM 为空（跨层）时仍须计入楼层正确率分母。"""
     document = {"task": "ST", "runId": "run", "checkpoints": [{
@@ -721,6 +749,49 @@ def test_replay_metrics_counts_wrong_floor():
     metrics = replay_metrics([document])
     assert metrics["tasks"]["ST"]["advanced"]["all"]["floorCorrectRate"] == 0.0
     assert metrics["tasks"]["ST"]["advanced"]["all"]["mean"] is None
+
+
+def test_t4_recollect_same_point_uses_latest_segment(client, app, auth_headers):
+    # 建库接口有 5 s 写入限流：本用例独立建库，先清掉其他用例留下的时间窗。
+    from pathai_backend.routers.calibration import _LAST_WRITE
+    _LAST_WRITE.pop("field_fingerprint_build", None)
+    latest = app.state.map_repository.latest(SITE)
+    beacon_ids = [b.beaconId for b in latest.pkg.beacons if b.major is not None][:3]
+    frames = [dict(t=START + i * 350, beacon=beacon_ids[i % 3], rssi=-68) for i in range(60)]
+
+    def post(route, body):
+        response = client.post(f"/api/v1/field/{route}", headers=auth_headers, json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    fp_plan = post("plans", plan())
+    for step, direction in enumerate("NESW", 1):
+        offset = 32_000 * (step - 1)
+        post("segments", segment(segmentId=f"fp-{direction}", part=step, orientation=direction,
+                                 batch=fp_plan["batch"], startedAtEpoch=START + offset,
+                                 endedAtEpoch=START + offset + 25_000,
+                                 rssi=[{**f, "t": f["t"] + offset} for f in frames]))
+
+    # 已采点位重新采集：同点同朝向再采一轮（RSSI 整体抬高 6 dB），建库应取最新一段。
+    offset = 200_000
+    post("segments", segment(segmentId="fp-N-2", runId="r-2", part=1, orientation="N",
+                             batch=fp_plan["batch"], startedAtEpoch=START + offset,
+                             endedAtEpoch=START + offset + 25_000,
+                             rssi=[{**f, "t": f["t"] + offset, "rssi": -62} for f in frames]))
+    built = post("fingerprint-build", {"mapVersion": VERSION, "planIds": ["plan-FP"]})
+    # 归还限流时间窗，避免影响后续用例的建库调用。
+    _LAST_WRITE.pop("field_fingerprint_build", None)
+    assert built["recordCount"] == 4
+    with session_scope() as db:
+        pointer = db.get(FingerprintLibraryPointer, SITE)
+        rows = db.query(FingerprintLibraryRecord).filter(
+            FingerprintLibraryRecord.version == pointer.version).all()
+    north = [json.loads(row.record_json) for row in rows
+             if json.loads(row.record_json).get("orientation") == "N"]
+    assert len(north) == 1
+    assert north[0]["collectedAt"] == datetime.fromtimestamp(
+        (START + offset) / 1000, tz=timezone.utc).isoformat()
+    assert north[0]["beacons"][0]["rssi"] == -62
 
 
 def test_raw_collection_feeds_existing_fit_and_library(client, app, auth_headers, tmp_path):

@@ -2,11 +2,10 @@ import { appContext } from '../../../services/app-context';
 import { ApiClientError } from '../../../core/http/errors';
 import { FIELD_PLAN_TRACE_HEADER } from '../../../core/http/transport';
 import { createLogger } from '../../../utils/logger';
-import { applyHeadingOffset, HeadingSource } from '../../../core/a11y/heading-source';
 import { createBeaconSource } from '../../../core/ble/beacon-source-factory';
+import { cachedRuntimeParams, clearRuntimeParams } from '../../../core/config/runtime-config';
 import type { BeaconSourceLike } from '../../../core/ble/beacon-source';
 import type { BeaconSample } from '../../../core/ble/scan-window';
-import { cachedRuntimeParams, clearRuntimeParams } from '../../../core/config/runtime-config';
 import { clearOverlayCache } from '../../../core/collection/grid-overlay';
 import { CollectMapView, type MapViewState } from '../../../core/collection/collect-map-view';
 import { FP_POINT_COLORS } from '../../../core/collection/fingerprint-visibility';
@@ -16,6 +15,7 @@ import { pruneScannedBeacons, type ScannedBeaconState } from '../../../core/map/
 import { drawRadarBlips } from '../../../core/map/radar-draw';
 import {
   FieldOutbox, fieldDay, fieldId, fieldSteps, FIELD_ORIENTATIONS, fingerprintWindow,
+  pendingFieldSteps,
   rotatedFieldMethod, type FieldPlan, type FieldSegment, type FieldTask, type SurveyPoint,
   type FieldMethod,
   type FrozenFieldConfig, type SegmentSummary,
@@ -171,8 +171,8 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 const surveyDistances = (p: SurveyPoint): number[] => [p.distanceA, p.distanceB, p.checkA, p.checkB];
 const surveyRank = (p: SurveyPoint): number => p.surveyVersion === 'base' ? 0 : Number(p.surveyVersion?.slice(1) ?? -1);
 const DIRECTION_NAMES = { N: '北', E: '东', S: '南', W: '西' };
-const HEADING_TOLERANCE = 15;
-const HEADING_READ_TIMEOUT_MS = 5000;
+/** §7.2 静态方位：+Y=北、+X=东（上=北示意与参照墙提示共用）。 */
+const ORIENTATION_WALL_DIRECTIONS: Record<string, string> = { N: '+Y', E: '+X', S: '-Y', W: '-X' };
 
 Page({
   data: {
@@ -189,7 +189,7 @@ Page({
     surveyMapOpen: false, surveyMapFloor: '', surveyMapFloors: [] as { floorId: string; displayName: string }[],
     surveyListOpen: false, surveyListScrollInto: '', surveyUncollectable: false, surveyPlacementIssue: '',
     surveyReferenceReview: false,
-    headingTarget: '', headingCurrent: '', headingStatus: '', headingManual: false,
+    headingTarget: '', headingHint: '',
     undo: false, runsToday: 0, lastRun: '', summary: '', needsRetry: false,
     beacons: [] as { id: string; name: string; rssi: number | null; seen: boolean; last: string }[],
     scanText: '', selectedBeacon: '',
@@ -221,10 +221,8 @@ Page({
   disposed: false,
   timer: null as ReturnType<typeof setInterval> | null,
   deadline: 0,
-  headingSource: null as HeadingSource | null,
-  headingWaitSince: 0,
-  headingBuzzed: false,
-  headingManuallyConfirmed: false,
+  /** 罗盘静默诊断采样（仅当前采集段，不参与任何判定）。 */
+  compassSamples: [] as number[],
   prepareSeconds: 0,
   lastSave: 0,
   warned: false,
@@ -768,7 +766,8 @@ Page({
     const task = this.task();
     const done = new Set(this.records().filter((p) => p.pointId === point.pointId && p.status === 'complete')
       .map((p) => task === 'CAL' ? 1 : p.part));
-    return fieldSteps(task, this.data.trial).filter((step) => !done.has(step.part));
+    // T4 整点完成后仍返回全部方向，供现场「重新采集一轮」；建库时同朝向以最新一段为准。
+    return pendingFieldSteps(fieldSteps(task, this.data.trial), done, task === 'FP');
   },
 
   skipKey(): string {
@@ -853,7 +852,6 @@ Page({
   },
 
   stopScan(): void {
-    this.stopPreparationHeading();
     this.stopStatus?.();
     this.stopStatus = null;
     this.source?.stop();
@@ -970,6 +968,7 @@ Page({
     }
     const steps = this.remainingSteps(point);
     if (!steps.length) { this.setData({ issue: '该点已完成' }); return; }
+    if (this.data.selectedPointComplete && !(await this.confirmRecollect(point.pointId))) return;
     this.setData({ busy: true, issue: '', summary: '' });
     try {
       await this.startScan();
@@ -985,86 +984,72 @@ Page({
     finally { if (!this.disposed) this.setData({ busy: false }); }
   },
 
+  /** 已完成点重采确认：说明会新增一轮四向数据，建库时同朝向以最新一轮为准。 */
+  confirmRecollect(pointId: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      wx.showModal({
+        title: '重新采集',
+        content: `${pointId} 已完成四向采集。重新采集将新增一轮四向数据，建库时同朝向以最新一轮为准。`,
+        confirmText: '重新采集',
+        success: (res) => resolve(res.confirm === true),
+        fail: () => resolve(false),
+      });
+    });
+  },
+
+  /** §7.2 去罗盘化：方向段不再倒计时/罗盘门禁，改为顺序确认按钮，确认即开采。 */
   prepare(seconds: number): void {
     const { orientation } = this.steps[this.stepIndex];
-    this.prepareSeconds = orientation ? 3 : seconds;
-    this.headingWaitSince = orientation ? Date.now() : 0;
-    this.headingBuzzed = false;
-    this.headingManuallyConfirmed = false;
     this.deadline = orientation ? 0 : Date.now() + seconds * 1000;
     this.setData({ phase: 'prepare', frames: 0, undo: false, selectedPointId: '', selectedCoords: '',
       selectedPlacementIssue: '', selectedWalls: [],
-      remaining: orientation ? `请转向${DIRECTION_NAMES[orientation]}` : `准备 · ${seconds}s`,
+      remaining: orientation ? `请面向${DIRECTION_NAMES[orientation]}` : `准备 · ${seconds}s`,
       headingTarget: orientation ? DIRECTION_NAMES[orientation] : '',
-      headingCurrent: '', headingStatus: '正在读取罗盘…', headingManual: false }, () => this.syncPointMap());
-    if (!orientation) {
-      wx.vibrateShort({ type: 'light' });
-      return;
+      headingHint: orientation ? this.headingWallHint(orientation) : ''
+    }, () => this.syncPointMap());
+    if (!orientation) wx.vibrateShort({ type: 'light' });
+  },
+
+  /** 参照墙提示：取该点与目标方向同侧的参照墙（direction + 距离），无则留空走通用文案。 */
+  headingWallHint(orientation: string): string {
+    const direction = ORIENTATION_WALL_DIRECTIONS[orientation];
+    const reference = (this.segmentPoint?.references ?? []).find((ref) =>
+      (ref.axis === 'X' ? (ref.sign === 1 ? '+X' : '-X') : (ref.sign === 1 ? '+Y' : '-Y')) === direction);
+    return reference ? `${reference.label} · 约 ${reference.baseDistance} m` : '';
+  },
+
+  /** 顺序确认：点确认即清空扫描缓存并开启该方向段计时（无 2~3 s 转向等待）。 */
+  onConfirmHeading(): void {
+    if (this.data.phase !== 'prepare' || !this.data.headingTarget) return;
+    wx.vibrateShort({ type: 'medium' });
+    this.begin(Date.now());
+  },
+
+  /** 罗盘静默诊断：开启系统罗盘并累积采样，仅当前段记录，不参与判定。 */
+  startCompassDiagnosis(): void {
+    this.compassSamples = [];
+    try { wx.onCompassChange(this.onCompassSample); } catch { /* 罗盘不可用 → 诊断字段缺省 */ }
+    try { wx.startCompass({ fail: () => { /* 诊断字段缺省 */ } }); } catch { /* 同上 */ }
+  },
+
+  stopCompassDiagnosis(segment?: FieldSegment | null): void {
+    try { wx.offCompassChange?.(this.onCompassSample as unknown as WechatMiniprogram.OffCompassChangeCallback); } catch { /* 未注册时忽略 */ }
+    try { wx.stopCompass({ fail: () => { /* 未开启时忽略 */ } }); } catch { /* 同上 */ }
+    const samples = this.compassSamples;
+    this.compassSamples = [];
+    if (!segment || !samples.length) return;
+    // 圆均值（环形量），标准差取线性 pstdev（诊断口径，不参与任何判定）。
+    const sin = samples.reduce((sum, deg) => sum + Math.sin(deg * Math.PI / 180), 0);
+    const cos = samples.reduce((sum, deg) => sum + Math.cos(deg * Math.PI / 180), 0);
+    segment.compassHeading = (Math.atan2(sin, cos) * 180 / Math.PI + 360) % 360;
+    const mean = samples.reduce((sum, deg) => sum + deg, 0) / samples.length;
+    segment.compassStd = Math.sqrt(samples.reduce((sum, deg) => sum + (deg - mean) ** 2, 0) / samples.length);
+  },
+
+  onCompassSample(res: Parameters<WechatMiniprogram.OnCompassChangeCallback>[0]): void {
+    if (this.data.phase === 'record' && Number.isFinite(res.direction) && this.compassSamples.length < 20000) {
+      this.compassSamples.push(res.direction);
     }
-    // Keep the native listener running between directions to avoid racing stop/start.
-    if (this.headingSource?.isRunning) return;
-    this.headingSource = new HeadingSource({
-      api: {
-        startCompass: (options) => wx.startCompass(options),
-        stopCompass: () => wx.stopCompass(),
-        onCompassChange: (callback) => wx.onCompassChange(callback),
-        // WeChat types listener removal as a general callback, but it takes the registered listener.
-        offCompassChange: (callback) => wx.offCompassChange?.(callback as unknown as WechatMiniprogram.OffCompassChangeCallback),
-        startDeviceMotionListening: (options) => wx.startDeviceMotionListening(options),
-        stopDeviceMotionListening: () => wx.stopDeviceMotionListening(),
-        onDeviceMotionChange: (callback) => wx.onDeviceMotionChange(callback),
-      },
-      compassOnly: true,
-      timeoutMs: HEADING_READ_TIMEOUT_MS,
-      onHeading: (raw) => this.updatePreparationHeading(raw),
-      onUnavailable: () => this.preparationHeadingUnavailable(),
-    });
-    this.headingSource.start();
-  },
-
-  stopPreparationHeading(): void {
-    this.headingSource?.stop();
-    this.headingSource = null;
-  },
-
-  updatePreparationHeading(raw: number): void {
-    if (this.data.phase !== 'prepare' || this.headingManuallyConfirmed) return;
-    const orientation = this.steps[this.stepIndex]?.orientation;
-    if (!orientation) return;
-    const now = Date.now();
-    // A stationary phone may stop emitting compass changes during the countdown.
-    this.headingWaitSince = 0;
-    const heading = applyHeadingOffset(raw, appContext.getHeadingOffsetSetting());
-    const direction = DIRECTION_NAMES[FIELD_ORIENTATIONS[Math.round(heading / 90) % 4]];
-    const target = FIELD_ORIENTATIONS.indexOf(orientation) * 90;
-    const offset = (target - heading + 540) % 360 - 180;
-    const aligned = Math.abs(offset) <= HEADING_TOLERANCE;
-    if (!aligned) {
-      this.deadline = 0;
-    } else if (!this.deadline) {
-      this.deadline = now + this.prepareSeconds * 1000;
-      if (!this.headingBuzzed) {
-        this.headingBuzzed = true;
-        wx.vibrateShort({ type: 'medium' });
-      }
-    }
-    this.setData({
-      headingCurrent: `${direction} · ${Math.round(heading) % 360}°`, headingManual: false,
-      headingStatus: aligned ? '已对准，请保持朝向' : offset > 0 ? '向右转' : '向左转',
-    });
-  },
-
-  preparationHeadingUnavailable(): void {
-    this.headingWaitSince = 0;
-    this.deadline = 0;
-    this.setData({ headingCurrent: '', headingManual: true, headingStatus: '罗盘不可用，请按现场参照确认朝向' });
-  },
-
-  onConfirmPreparationHeading(): void {
-    if (this.data.phase !== 'prepare' || !this.data.headingManual || this.headingManuallyConfirmed) return;
-    this.headingManuallyConfirmed = true;
-    this.deadline = Date.now() + this.prepareSeconds * 1000;
-    this.setData({ headingManual: false, headingStatus: '已手动确认，请保持朝向' });
   },
 
   begin(now: number): void {
@@ -1087,7 +1072,11 @@ Page({
       paramsVersion: cachedRuntimeParams()?.paramsVersion ?? 'unknown',
       deviceId: this.outbox!.deviceId, status: 'aborted', method: 'RAW',
       rssi: [], checkpoints: [], retryOf: retry[0]?.segmentId,
+      // §7.2：新采集方向段标签来自人工对齐参照墙；罗盘仅静默诊断，手机高度固定 1.2 m。
+      headingSource: step.orientation ? 'manual-wall' : 'unknown',
+      compassHeading: null, compassStd: null, deviceHeightM: 1.2,
     };
+    this.startCompassDiagnosis();
     this.deadline = now + step.duration * 1000;
     this.lastSave = now;
     this.lastTapeAt = 0;
@@ -1100,13 +1089,13 @@ Page({
     const now = Date.now();
     try {
       if (this.data.phase === 'prepare') {
-        if (this.headingWaitSince && now - this.headingWaitSince >= HEADING_READ_TIMEOUT_MS) {
-          this.preparationHeadingUnavailable();
+        if (this.data.headingTarget) {
+          // 方向段：等待顺序确认按钮，不自动开始（§7.2 去罗盘化）。
+          this.setData({ remaining: `请面向${this.data.headingTarget}` });
+          return;
         }
         if (this.deadline && now >= this.deadline) this.begin(now);
-        else this.setData({ remaining: this.deadline
-          ? `准备 · ${Math.ceil((this.deadline - now) / 1000)}s`
-          : `请转向${this.data.headingTarget}` });
+        else this.setData({ remaining: `准备 · ${Math.ceil((this.deadline - now) / 1000)}s` });
         return;
       }
       const segment = this.active;
@@ -1188,6 +1177,7 @@ Page({
       segment.status = status;
       segment.reason = reason;
     }
+    this.stopCompassDiagnosis(segment);
     this.pendingFinalized = true;
     try {
       this.outbox.enqueue('segments', segment.segmentId, segment);
@@ -1210,6 +1200,7 @@ Page({
     } catch { /* The original payload remains in memory. */ }
   },
   resetRun(advance = true): void {
+    this.stopCompassDiagnosis();
     this.stopScan();
     this.steps = [];
     this.setData({ phase: 'idle', remaining: '', undo: false }, () => this.syncPointMap());

@@ -87,6 +87,13 @@ export interface FieldSegment {
   method?: 'B' | 'C' | 'advanced' | 'RAW';
   configId?: string;
   navigation?: Record<string, unknown>[];
+  /** 方向标签来源（spec §7.2）：manual-wall=人工对齐参照墙；历史段缺省视为 compass-legacy。 */
+  headingSource?: 'manual-wall' | 'compass-legacy' | 'unknown';
+  /** 罗盘静默诊断（圆均值/标准差，仅记录，不参与标签、门禁与开始条件）。 */
+  compassHeading?: number | null;
+  compassStd?: number | null;
+  /** 采集时手机高度（m），与导航持握一致口径下固定 1.2。 */
+  deviceHeightM?: number;
 }
 
 type RecordKind = 'segments' | 'notes' | 'inspections';
@@ -120,6 +127,20 @@ export function fieldSteps(task: FieldTask, trial = false): { part: number; orie
     return FIELD_ORIENTATIONS.map((orientation, index) => ({ part: index + 1, orientation, duration }));
   }
   return [{ part: 1, duration: 0 }];
+}
+
+/**
+ * 待采步骤：优先返回尚未完成的方向；整点已完成且允许重采（T4）时返回全部方向，
+ * 表示现场决定「重新采集一轮」。服务端建库时同点同朝向取最新一段，故重采可覆盖旧数据。
+ */
+export function pendingFieldSteps<T extends { part: number }>(
+  steps: T[],
+  doneParts: Iterable<number>,
+  allowRecollect: boolean,
+): T[] {
+  const done = new Set(doneParts);
+  const pending = steps.filter((step) => !done.has(step.part));
+  return pending.length === 0 && allowRecollect ? steps : pending;
 }
 
 /**
