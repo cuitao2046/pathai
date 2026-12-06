@@ -207,7 +207,15 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
                       "minConfidence": fingerprint_library.MATCH_MIN_CONFIDENCE,
                       "minMargin": 0.0}
             rows = []
+            # 点位级口径：同点同朝向只保留最新一段作为测试观测，避免多轮采集重复计权。
+            # 指纹库仍按传入的全部段构建（含 --only-manual 过滤与池化融合语义）。
+            latest_by_key: dict[tuple[str, str], dict] = {}
             for segment in segments:
+                key = (segment["pointId"], segment["orientation"])
+                previous = latest_by_key.get(key)
+                if previous is None or segment["startedAtEpoch"] >= previous["startedAtEpoch"]:
+                    latest_by_key[key] = segment
+            for segment in latest_by_key.values():
                 point_id = segment["pointId"]
                 point_truth = truth.get(point_id)
                 if point_truth is None:
@@ -250,6 +258,7 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
     report = {"libraryVersion": version, "suspendRadiusM": suspend_radius_m,
               "splitHalves": split_halves, "softness": softness,
               "legacyAsManual": legacy_as_manual, "onlyManual": only_manual,
+              "testUnit": "point-orientation",
               "records": len(payload["records"]), "checkpoints": len(rows),
               "overall": _aggregate(rows), "byOrientation": {}}
     for orientation in fingerprint_library.ORIENTATIONS:
