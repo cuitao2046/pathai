@@ -176,9 +176,14 @@ def _summary(values: list[float]) -> dict:
 
 def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
              split_halves: bool = False, library_parity: int = 0,
-             softness: float = 0.5, legacy_as_manual: bool = False) -> dict:
+             softness: float = 0.5, legacy_as_manual: bool = False,
+             only_manual: bool = False) -> dict:
     pkg, _digest = load_map_package(map_path)
     segments, plans = _load_segments(db_path)
+    # --only-manual：库与测试点都只取 manual-wall 段，代表全量重采后的口径；
+    # 默认则保留 legacy 段（仅池化），贴近「新点有扇区、旧点无扇区」的生产现状。
+    if only_manual:
+        segments = [s for s in segments if s.get("headingSource") == "manual-wall"]
     if not segments:
         raise SystemExit("没有可用的 T4（FP）完整段")
     library_parity_value = library_parity if split_halves else None
@@ -244,7 +249,7 @@ def evaluate(db_path: Path, map_path: Path, suspend_radius_m: float,
 
     report = {"libraryVersion": version, "suspendRadiusM": suspend_radius_m,
               "splitHalves": split_halves, "softness": softness,
-              "legacyAsManual": legacy_as_manual,
+              "legacyAsManual": legacy_as_manual, "onlyManual": only_manual,
               "records": len(payload["records"]), "checkpoints": len(rows),
               "overall": _aggregate(rows), "byOrientation": {}}
     for orientation in fingerprint_library.ORIENTATIONS:
@@ -317,6 +322,9 @@ def main() -> None:
     parser.add_argument("--legacy-as-manual", action="store_true",
                         help="把旧段（compass-legacy）临时视为 manual-wall 建库，"
                              "仅用于折半自举 sanity check，不进结论")
+    parser.add_argument("--only-manual", action="store_true",
+                        help="库与测试点只取 headingSource=manual-wall 的段，"
+                             "代表全量重采后所有点都有扇区的口径")
     parser.add_argument("--out", type=Path, default=None, help="可选：输出 JSON 报告路径")
     args = parser.parse_args()
 
@@ -328,7 +336,8 @@ def main() -> None:
             raise SystemExit(f"找不到地图包：{maps_dir}")
         map_path = candidates[-1]
     report = evaluate(args.db, map_path, args.suspend_radius_m, args.split_halves,
-                      args.library_parity, args.softness, args.legacy_as_manual)
+                      args.library_parity, args.softness, args.legacy_as_manual,
+                      args.only_manual)
     _print(report)
     if args.out is not None:
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -129,6 +129,8 @@ class FreezeRequest(BaseModel):
 class PublishSamplesRequest(BaseModel):
     mapVersion: Version
     planIds: list[RecordId] = Field(min_length=1, max_length=30)
+    # §7.2/D17 特殊情况处理：显式允许按「已采点位」建库，缺失段在响应 skipped 中报告。
+    allowIncomplete: bool = False
 
 
 class ReplayRequest(BaseModel):
@@ -657,7 +659,8 @@ def upload_segment(body: Segment, request: Request, db: Session = Depends(get_db
     return _write(db, request, "segment", body.segmentId, payload)
 
 
-def _sample_rows(db: Session, body: PublishSamplesRequest, task: str):
+def _sample_rows(db: Session, body: PublishSamplesRequest, task: str,
+                 skipped_out: list | None = None):
     plans = {key: require_plan(db, key, task, body.mapVersion) for key in body.planIds}
     selected = {}
     steps = {1} if task == "CAL" else {"N", "E", "S", "W"}
@@ -685,7 +688,10 @@ def _sample_rows(db: Session, body: PublishSamplesRequest, task: str):
                 else:
                     yield point, row
     if missing:
-        raise ApiError(422, "FIELD_SEGMENTS_MISSING", f"还缺 {len(missing)} 段正式采集，如 " + "、".join(missing[:6]))
+        if not body.allowIncomplete:
+            raise ApiError(422, "FIELD_SEGMENTS_MISSING", f"还缺 {len(missing)} 段正式采集，如 " + "、".join(missing[:6]))
+        if skipped_out is not None:
+            skipped_out.extend(missing)
 
 
 def _vectors(frames, known):
@@ -783,7 +789,8 @@ def build_fingerprint_library(body: PublishSamplesRequest, request: Request, db:
     catalog = {b.beaconId: b for b in package.pkg.beacons if b.major is not None and b.minor is not None}
     records = []
     positions = {}
-    for point, row in _sample_rows(db, body, "FP"):
+    skipped: list[str] = []
+    for point, row in _sample_rows(db, body, "FP", skipped):
         key = point["pointId"]
         coordinates = [point["x"], point["y"]]
         reference = (point["floorId"], coordinates)
@@ -811,6 +818,8 @@ def build_fingerprint_library(body: PublishSamplesRequest, request: Request, db:
         result = fingerprint_library.ingest_export(db, file_name="field-experiment.json",
                                                   content=content, operator=request.state.operator)
         db.commit()
+        if skipped:
+            result = {**result, "skippedSegments": skipped}
         return result
     except fingerprint_library.FingerprintLibraryError as exc:
         raise ApiError(exc.status_code, exc.code, exc.message) from exc

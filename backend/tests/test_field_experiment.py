@@ -796,6 +796,39 @@ def test_t4_recollect_same_point_uses_latest_segment(client, app, auth_headers):
     assert north[0]["beacons"][0]["rssi"] == -62
 
 
+def test_fingerprint_build_allow_incomplete(client, app, auth_headers):
+    """§7.2/D17 特殊情况：显式允许按已采点位建库，缺失段在响应中报告。"""
+    from pathai_backend.routers.calibration import _LAST_WRITE
+    _LAST_WRITE.pop("field_fingerprint_build", None)
+    latest = app.state.map_repository.latest(SITE)
+    beacon_ids = [b.beaconId for b in latest.pkg.beacons if b.major is not None][:3]
+    frames = [dict(t=START + i * 350, beacon=beacon_ids[i % 3], rssi=-68) for i in range(60)]
+
+    def post(route, body):
+        return client.post(f"/api/v1/field/{route}", headers=auth_headers, json=body)
+
+    fp_plan = post("plans", plan()).json()
+    for step, direction in enumerate("NES", 1):
+        offset = 32_000 * (step - 1)
+        response = post("segments", segment(segmentId=f"fp-{direction}", part=step, orientation=direction,
+                                            batch=fp_plan["batch"], startedAtEpoch=START + offset,
+                                            endedAtEpoch=START + offset + 25_000,
+                                            rssi=[{**f, "t": f["t"] + offset} for f in frames]))
+        assert response.status_code == 200, response.text
+
+    strict = post("fingerprint-build", {"mapVersion": VERSION, "planIds": ["plan-FP"]})
+    assert strict.status_code == 422
+    _LAST_WRITE.pop("field_fingerprint_build", None)
+
+    built = post("fingerprint-build", {"mapVersion": VERSION, "planIds": ["plan-FP"],
+                                       "allowIncomplete": True})
+    _LAST_WRITE.pop("field_fingerprint_build", None)
+    assert built.status_code == 200, built.text
+    body = built.json()
+    assert body["recordCount"] == 3
+    assert body["skippedSegments"] == ["FP-1-C01/W"]
+
+
 def test_raw_collection_feeds_existing_fit_and_library(client, app, auth_headers, tmp_path):
     app.state.settings = replace(app.state.settings, calibration_data_dir=tmp_path / "calibration")
     latest = app.state.map_repository.latest(SITE)
