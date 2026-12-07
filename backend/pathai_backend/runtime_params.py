@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import replace
@@ -23,6 +24,8 @@ from pathai_backend.models import (
 
 #: 单场地部署（与地图包目录一致）；多站点不在本阶段范围。
 DEFAULT_SITE_ID = "school-building-01"
+
+logger = logging.getLogger(__name__)
 
 
 class RuntimeParams:
@@ -41,6 +44,8 @@ class RuntimeParams:
         self._grid_version: str | None = None
         self._nav_from_db = False
         self._calibration_from_db = False
+        #: 最近一次读取失败的原因；非空表示本次解算可能用了环境兜底值。
+        self._load_error: str | None = None
         self._loaded_at = 0.0
         self._lock = threading.Lock()
 
@@ -78,6 +83,8 @@ class RuntimeParams:
             "gridVersion": self._grid_version,
             "source": "db" if self._calibration_from_db else "env",
             "navPolicySource": "db" if self._nav_from_db else "env",
+            #: 非空表示标定库读取异常、当前解算可能未使用现场标定参数。
+            "degraded": self._load_error,
         }
 
     def _reload(self) -> None:
@@ -91,9 +98,19 @@ class RuntimeParams:
                 self._param_version = self._base.location_params_version
                 self._grid_version = None
                 self._calibration_from_db = False
+                self._load_error = None
             else:
                 row = session.get(LocationParamVersion, pointer.param_version)
                 if row is None:
+                    # 指针存在但版本行缺失：不得静默用环境兜底值，必须留下可追溯标记。
+                    self._db_values = None
+                    self._param_version = pointer.param_version
+                    self._calibration_from_db = False
+                    self._load_error = "param_version_missing"
+                    logger.error(
+                        "标定库指针 %s 指向的参数版本不存在，定位将使用环境兜底值",
+                        pointer.param_version,
+                    )
                     return
                 self._db_values = {
                     "location_rssi_at_1m": row.rssi_at_1m,
@@ -104,6 +121,7 @@ class RuntimeParams:
                 self._param_version = row.version
                 self._grid_version = row.grid_version
                 self._calibration_from_db = True
+                self._load_error = None
             # 导航判定阈值与定位参数共用同一个覆盖层，二者互不依赖。
             nav = session.get(NavPolicy, DEFAULT_SITE_ID)
             if nav is not None:
@@ -119,7 +137,9 @@ class RuntimeParams:
             else:
                 self._nav_from_db = False
         except Exception:
-            # 表未建/瞬断：保留上次缓存；从未加载成功则使用环境值
+            # 表未建/瞬断：保留上次缓存；从未加载成功则使用环境值（标记为 degraded）。
+            self._load_error = "db_unavailable"
+            logger.warning("读取标定库失败，按上次缓存或环境兜底值继续", exc_info=True)
             return
         finally:
             if session is not None:

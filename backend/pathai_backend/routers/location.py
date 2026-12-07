@@ -110,6 +110,14 @@ def _matched_area(pkg: MapPackage, x: float, y: float, floor_id: str | None) -> 
     ), None)
 
 
+def _params_source(request: Request) -> str:
+    """本次解算参数的来源：db=标定库生效版本，env=库不可用时的环境兜底值。"""
+    runtime = getattr(request.app.state, "runtime_params", None)
+    if runtime is None:
+        return "env"
+    return "db" if runtime.snapshot().get("source") == "db" else "env"
+
+
 def _check_sequence(
     db: Session, subject_id: int, site_id: str, sequence: int
 ) -> None:
@@ -334,6 +342,7 @@ def estimate(
                 robust_rssi=robust_rssi,
                 beacon_bias_db=per_bias,
                 beacon_sigma_db=per_sigma,
+                optimal_trio=settings.location_trio_policy,
             )
             algorithm_version = ROBUST_RSSI_VERSION if robust_rssi else "location-0.3"
         position = (
@@ -404,6 +413,7 @@ def estimate(
         else {"placeId": area.placeId, "name": area.name},
         algorithmVersion=algorithm_version,
         paramsVersion=params_version,
+        paramsSource=_params_source(request),
         observedAt=body.collectedAt,
         ignoredBeaconIds=ignored_beacon_ids,
         positionSource="fingerprint" if fp_match is not None else "trilateration",

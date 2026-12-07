@@ -872,7 +872,8 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
         observedAt=datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc))
         for obs in observations]
     b = estimate_location(pkg=package, observations=observations, floor_hint=None,
-                          params=frozen_location_params(config, "B"))
+                          params=frozen_location_params(config, "B"),
+                          optimal_trio=request.app.state.settings.location_trio_policy)
     # 逐信标标定对比臂：与开关状态无关，始终按当前标定文件计算，供 T6 决策使用。
     calibration = load_radio_calibration(
         request.app.state.settings.calibration_grid_baseline_dir / CALIBRATION_FILE_NAME)
@@ -885,7 +886,8 @@ def _compare(db: Session, request: Request, package, config: dict, samples, trut
             b_cal = estimate_location(
                 pkg=package, observations=observations, floor_hint=None,
                 params=frozen_location_params(config, "B"),
-                beacon_bias_db=per_bias or None, beacon_sigma_db=per_sigma or None)
+                beacon_bias_db=per_bias or None, beacon_sigma_db=per_sigma or None,
+                optimal_trio=request.app.state.settings.location_trio_policy)
     frozen_radio = frozen_radio_calibration(config)
     directional = frozen_fingerprint_directional(config)
     softness = frozen_fingerprint_softness(config)
@@ -1048,9 +1050,22 @@ def _replay_static(db: Session, request: Request, body: ReplayRequest,
         })
     covered = {item["pointId"] for item in checkpoints}
     return {"runId": body.runId, "task": "ST", "configId": config_id, "trial": plan is None,
+            "params": _params_trace(request, config),
             "suspendRadiusM": body.suspendRadiusM, "suspendedFpIds": suspend_ids,
             "missingPointIds": [point_id for point_id in points if point_id not in covered],
             "checkpoints": checkpoints}
+
+
+def _params_trace(request: Request, config: dict) -> dict:
+    """重放的参数口径：冻结快照 vs 当前生效版本。
+
+    两者不一致说明冻结后又 apply 过新参数，线上与重放已分叉，报告必须显式标注。
+    """
+    frozen = (config.get("B") or {}).get("paramsVersion")
+    snapshot = request.app.state.runtime_params.snapshot()
+    active = snapshot.get("paramVersion")
+    return {"frozenParamsVersion": frozen, "activeParamsVersion": active,
+            "consistent": frozen == active, "activeParamsSource": snapshot.get("source")}
 
 
 def _replay_run(db: Session, request: Request, body: ReplayRequest) -> dict:
@@ -1100,6 +1115,7 @@ def _replay_run(db: Session, request: Request, body: ReplayRequest) -> dict:
         })
     return {"runId": body.runId, "task": run["task"], "configId": config_id,
             "trial": plan is None, "suspendRadiusM": body.suspendRadiusM,
+            "params": _params_trace(request, config),
             "suspendedFpIds": suspend_ids,
             "missingPointIds": [point_id for point_id in points if point_id not in marks],
             "checkpoints": result}

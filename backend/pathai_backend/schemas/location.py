@@ -105,6 +105,9 @@ class PositionEstimateResponse(StrictModel):
     algorithmVersion: str = Field(min_length=1)
     #: 解算参数版本（docs/28 §5.4）：与 mapVersion/algorithmVersion 一起追溯本次结果
     paramsVersion: str = Field(min_length=1)
+    #: 参数来源：db=标定库生效版本（正常路径）；env=库不可用时的环境兜底值。
+    #: env 意味着本次结果未使用现场标定参数，统计时必须单列。
+    paramsSource: str = Field(default="env", pattern="^(db|env)$")
     observedAt: datetime
     ignoredBeaconIds: list[str] = Field(default_factory=list)
     #: 本次坐标来源：指纹库命中 / 蓝牙三点定位（默认，与旧版行为一致）。

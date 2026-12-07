@@ -123,6 +123,8 @@ class AdvancedOptions:
     p1_fixed_z: bool = False
     #: 逐信标 bias/σ 进入三点解算（独立开关，与 P0-3 的统一 A/n 可叠加）。
     per_beacon_calib: bool = False
+    #: 三枚策略（always/never/inside），与三点定位同一口径；默认 always 保持原行为。
+    optimal_trio: str = "always"
     #: 时序滤波的状态键（按用户+场所隔离），P0-2 未开启时不使用。
     session_key: str | None = None
 
@@ -135,6 +137,7 @@ class AdvancedOptions:
             p1_wall=settings.location_p1_wall_enabled,
             p1_fixed_z=settings.location_p1_fixed_z_enabled,
             per_beacon_calib=settings.location_per_beacon_calib_enabled,
+            optimal_trio=settings.location_trio_policy,
             session_key=session_key,
         )
 
@@ -1062,6 +1065,7 @@ def estimate_advanced(
         robust_rssi=robust_rssi,
         beacon_bias_db=solve_bias,
         beacon_sigma_db=solve_sigma,
+        optimal_trio=options.optimal_trio,
     )
     if options.p1_fixed_z and base.floor_id is not None:
         fixed = solve_2d_fixed_z(

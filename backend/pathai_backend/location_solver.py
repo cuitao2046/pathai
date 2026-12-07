@@ -545,8 +545,17 @@ def estimate_location(
     robust_rssi: bool = False,
     beacon_bias_db: dict[str, float] | None = None,
     beacon_sigma_db: dict[str, float] | None = None,
+    optimal_trio: bool | str = "always",
 ) -> LocationEstimate:
     """三点解算入口。
+
+    `optimal_trio` 三枚策略（布尔值仅为向后兼容：True→always、False→never）：
+    - `always`：只用几何最优三枚解算（原行为）；
+    - `never`：用全部入选信标解算；
+    - `inside`：先按三枚解算，解落在三枚三角形内（边外 ≤1.5 m）才采信，否则退回全解。
+      1 m 密网格近场下（每点 5~9 枚），冗余观测用于平均约 3.8 dB 环境噪声，而密集区
+      三枚几何更稳；T4 430 段 / T6 32 段实测 inside 在 T4 中位 2.41 m（全解 2.36）、
+      T6 中位 1.68 m（纯三枚 1.79、全解 2.17），为两者兼得的口径。
 
     `beacon_bias_db` / `beacon_sigma_db` 为逐信标无线电标定 primitives
     （beaconId → dB），由调用方按开关注入，避免本模块反向依赖优化链路：
@@ -642,21 +651,34 @@ def estimate_location(
     # 最终位置由这三枚解算（与覆盖评估/交互图同一评分：max(GDOP/3, 边外/1.5)）。
     # 全量初值失败时以信标质心为选择目标；三枚解算失败则回退全量结果。
     full = _solve_least_squares(anchors, ranges, reliabilities)
-    target_xy = (
-        (full[0], full[1])
-        if full is not None
-        else (
-            sum(a[0] for a in anchors) / len(anchors),
-            sum(a[1] for a in anchors) / len(anchors),
-        )
-    )
+    policy = ("always" if optimal_trio is True else
+              "never" if optimal_trio is False else str(optimal_trio))
     point = None
-    trio = _pick_optimal_trio(target_xy, anchors)
-    if trio is not None:
-        point = _solve_least_squares(
-            [anchors[i] for i in trio], [ranges[i] for i in trio],
-            [reliabilities[i] for i in trio],
+    if policy != "never":
+        target_xy = (
+            (full[0], full[1])
+            if full is not None
+            else (
+                sum(a[0] for a in anchors) / len(anchors),
+                sum(a[1] for a in anchors) / len(anchors),
+            )
         )
+        trio = _pick_optimal_trio(target_xy, anchors)
+        if trio is not None:
+            trio_point = _solve_least_squares(
+                [anchors[i] for i in trio], [ranges[i] for i in trio],
+                [reliabilities[i] for i in trio],
+            )
+            if trio_point is not None:
+                if policy == "inside":
+                    out_dist = _out_triangle_distance(
+                        (trio_point[0], trio_point[1]),
+                        [(anchors[i][0], anchors[i][1]) for i in trio],
+                    )
+                    if out_dist <= TRI_OUT_DIST_MAX_M:
+                        point = trio_point
+                else:
+                    point = trio_point
     if point is None:
         point = full
 

@@ -17,6 +17,8 @@ from pathlib import Path
 LOCAL_ENV = "local"
 DEMO_ENV = "demo"
 DEFAULT_FINGERPRINT_MIN_MARGIN_DB = 3.0
+#: 三点定位三枚策略取值域（见 Settings.location_trio_policy）。
+TRIO_POLICIES = ("always", "never", "inside")
 
 # 本地默认数据库文件位置：backend/.local/pathai.db
 _LOCAL_DB_FILE = Path(__file__).resolve().parent.parent / ".local" / "pathai.db"
@@ -70,7 +72,10 @@ class Settings:
     location_rssi_at_1m: float = -71.0
     location_path_loss_n: float = 2.0
     location_residual_reliable_m: float = 1.5
-    location_residual_degraded_m: float = 4.0
+    #: 残差超过该值即不给坐标（failure_reason=residual_exceeded）。
+    #: 2026-12-07 由 4.0 上调至 6.0：T4 430 段扫描显示 4~6 m 段误差中位 2.29 m、
+    #: 与 ≤4 m 段无实质差异；6 m 以上的 8 段误差全部 >10 m，分界在 6 m。
+    location_residual_degraded_m: float = 6.0
     #: 参数版本号（写入 API-05 响应与导航会话，便于跨版本追溯）
     location_params_version: str = "unset"
     # 定位算法优化开关（docs/37）：全部默认关闭，关闭时走既有 location_solver 链路。
@@ -89,6 +94,10 @@ class Settings:
     #: 四向指纹方向模式（默认关闭）：开启后 C 与 advanced 的指纹匹配按地图系
     #: heading 选最近扇区；heading 缺失/边界时回退池化。是否启用由 T6 静态对比判定。
     location_fp_directional_enabled: bool = False
+    #: 三点定位的三枚策略：always（只用几何最优三枚）/ never（用全部入选信标）/
+    #: inside（三枚解落在三角形内才采信，否则退回全解）。1 m 密网格近场下 inside
+    #: 兼得两者：T4 中位 2.41 m（全解 2.36）、T6 中位 1.68 m（纯三枚 1.79、全解 2.17）。
+    location_trio_policy: str = "inside"
     #: 逐信标 bias/σ 进入三点解算（默认关闭）：开启后 B 臂（含 C 回退）在解算前扣除
     #: 逐信标 bias，并按 σ 相对可靠度加权；是否给 C 臂正式启用由 T6 静态对比判定。
     location_per_beacon_calib_enabled: bool = False
@@ -109,6 +118,10 @@ class Settings:
     def __post_init__(self) -> None:
         if not isfinite(self.fingerprint_min_margin_db) or self.fingerprint_min_margin_db < 0:
             raise ValueError("PATHAI_FINGERPRINT_MIN_MARGIN_DB 必须是有限的非负数")
+        if self.location_trio_policy not in TRIO_POLICIES:
+            raise ValueError(
+                f"PATHAI_LOC_TRIO_POLICY 必须是 {'/'.join(TRIO_POLICIES)} 之一"
+            )
 
     @classmethod
     def from_env(cls, environ: dict[str, str] | None = None) -> "Settings":
@@ -155,7 +168,7 @@ class Settings:
                 env.get("PATHAI_LOCATION_RESIDUAL_RELIABLE_M", "1.5")
             ),
             location_residual_degraded_m=float(
-                env.get("PATHAI_LOCATION_RESIDUAL_DEGRADED_M", "4.0")
+                env.get("PATHAI_LOCATION_RESIDUAL_DEGRADED_M", "6.0")
             ),
             location_params_version=env.get("PATHAI_LOCATION_PARAMS_VERSION", "unset"),
             location_advanced_enabled=_flag(env, "PATHAI_LOC_ADVANCED_ENABLED"),
@@ -165,6 +178,7 @@ class Settings:
             location_p1_wall_enabled=_flag(env, "PATHAI_LOC_P1_WALL_ENABLED"),
             location_p1_fixed_z_enabled=_flag(env, "PATHAI_LOC_P1_FIXED_Z_ENABLED"),
             location_fp_directional_enabled=_flag(env, "PATHAI_LOC_FP_DIRECTIONAL_ENABLED"),
+            location_trio_policy=env.get("PATHAI_LOC_TRIO_POLICY", "inside").strip().lower(),
             location_per_beacon_calib_enabled=_flag(env, "PATHAI_LOC_PER_BEACON_CALIB_ENABLED"),
             fingerprint_min_margin_db=fingerprint_min_margin_db,
             nav_arrival_radius_m=float(env.get("PATHAI_NAV_ARRIVAL_RADIUS_M", "2.0")),

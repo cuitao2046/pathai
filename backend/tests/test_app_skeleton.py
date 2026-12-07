@@ -229,7 +229,8 @@ class TestDatabaseUrlRules:
         assert defaults.location_rssi_at_1m == -71.0
         assert defaults.location_path_loss_n == 2.0
         assert defaults.location_residual_reliable_m == 1.5
-        assert defaults.location_residual_degraded_m == 4.0
+        assert defaults.location_residual_degraded_m == 6.0
+        assert defaults.location_trio_policy == "inside"
         assert defaults.location_params_version == "unset"
 
         overridden = Settings.from_env(
