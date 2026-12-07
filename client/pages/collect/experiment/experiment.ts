@@ -21,7 +21,7 @@ import {
   type FrozenFieldConfig, type SegmentSummary,
 } from '../../../core/collection/field-experiment';
 import { armFieldNavigation, takeFieldNavigation } from '../../../services/field-navigation';
-import { expandFieldSurveyPoints, FIELD_SURVEY_POINTS } from '../../../data/field-survey-points';
+import { expandFieldSurveyPoints, FIELD_SURVEY_POINTS, t6SurveyPoints } from '../../../data/field-survey-points';
 import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../../../data/field-fingerprint-grid';
 import { missingSurveyBaselines, nextSurveyVersion, surveyCoordinates, surveyOffset, surveyReferences, surveyRouteWallOffset, type SurveyReference } from
   '../../../core/collection/survey-coordinates';
@@ -113,7 +113,8 @@ function candidates(task: FieldTask): Candidate[] {
   }
   const purpose = task === 'CAL' ? 'calibration' : task === 'ST' ? 'static_test' : 'checkpoint';
   const shared = appContext.map.fieldSurveyPoints;
-  const points = shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
+  const mapPoints = shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
+  const points = task === 'ST' ? t6SurveyPoints(mapPoints, appContext.map.mapVersion) : mapPoints;
   return points.filter((p) => p.purpose === purpose && !p.arrivalReference &&
       (task === 'UT' ? !!p.uturnCheckpoint : !p.uturnCheckpoint))
     .map((p) => ({ pointId: p.pointId, floorId: p.floorId, x: p.truth[0], y: p.truth[1],
@@ -1249,6 +1250,9 @@ Page({
     if (this.surveyPoints.some((p) => p.sharedPointId)) {
       const aliases = new Map(shared.flatMap((p) => [p.pointId, p.calibrationId, p.checkpointId]
         .filter((id): id is string => !!id).map((id) => [id, p.pointId] as const)));
+      for (const point of this.surveyPoints) {
+        if (point.sharedPointId) aliases.set(point.pointId, point.sharedPointId);
+      }
       const taskIds = new Map(this.surveyPoints.map((p) => [p.sharedPointId, p.pointId]));
       const latest = new Map(records.map((p) => [p.pointId, p]));
       const published = new Map<string, SurveyPoint>();

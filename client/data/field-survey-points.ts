@@ -37,6 +37,31 @@ export function expandFieldSurveyPoints(points: readonly SharedFieldSurveyPoint[
   });
 }
 
+const T6_FOLLOW_UP_MAP_VERSION = '2026-11-29.2';
+const T6_REPEAT_IDS = new Set(['ST-01', 'ST-03']);
+
+// 一层 T6 复测放样候选，参考墙与距离基于该版本地图。
+const T6_FOLLOW_UP_POINTS: SharedFieldSurveyPoint[] = [
+  { pointId: 'N-ST-01', floorId: '1', truth: [-60.545, -8.500], scene: 'straight',
+    walls: [{ id: 'F1-W-0923', direction: '+X', distanceM: 1.47 }, { id: 'F1-W-0224', direction: '+Y', distanceM: 10.26 }] },
+  { pointId: 'N-ST-02', floorId: '1', truth: [-63.100, -20.546], scene: 'turn',
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 20.94 }, { id: 'F1-W-0025', direction: '+Y', distanceM: 1.05 }] },
+  { pointId: 'N-ST-03', floorId: '1', truth: [-74.100, -20.546], scene: 'straight',
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 31.94 }, { id: 'F1-W-0224', direction: '+Y', distanceM: 22.30 }] },
+  { pointId: 'N-ST-04', floorId: '1', truth: [-73.198, -18.550], scene: 'straight',
+    walls: [{ id: 'F1-W-0788', direction: '+X', distanceM: 0.98 }, { id: 'F1-W-0127', direction: '-Y', distanceM: 3.14 }] },
+  { pointId: 'N-ST-05', floorId: '1', truth: [-66.650, -20.546], scene: 'straight',
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 24.49 }, { id: 'F1-W-0025', direction: '+Y', distanceM: 1.05 }] },
+  { pointId: 'N-ST-06', floorId: '1', truth: [-70.400, -20.546], scene: 'straight',
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 28.24 }, { id: 'F1-W-0025', direction: '+Y', distanceM: 1.05 }] },
+];
+
+export function t6SurveyPoints(points: FieldSurveyPoint[], mapVersion: string | null): FieldSurveyPoint[] {
+  if (mapVersion !== T6_FOLLOW_UP_MAP_VERSION) return points;
+  return [...points.filter((point) => point.purpose === 'static_test' && T6_REPEAT_IDS.has(point.pointId)),
+    ...expandFieldSurveyPoints(T6_FOLLOW_UP_POINTS)];
+}
+
 // Source: docs/field-survey-candidates.csv. Coordinates and walls are provisional until T2.
 // 路线（2026-11-29 调整）：F1-TI-0072 → 南 8m → 西 15.6m → 南至 F1-TD-0014，约 26.3m；
 // T3/T6 各 8 点同位置，T8 检查点 6 点（与 ST 同位置），T9 掉头点 1 个。

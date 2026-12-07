@@ -2,8 +2,20 @@ import {
   FieldOutbox, checkpointCount, fieldSteps, fingerprintWindow, pendingFieldSteps, rotatedFieldMethod, type FieldSegment,
 } from '../core/collection/field-experiment';
 import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../data/field-fingerprint-grid';
+import { FIELD_SURVEY_POINTS, t6SurveyPoints } from '../data/field-survey-points';
 import { FieldNavigationRecorder, type ArmedNavigation } from '../services/field-navigation';
 
+test('T6 follow-up uses two repeat points and six independent points on its survey map', () => {
+  const points = t6SurveyPoints(FIELD_SURVEY_POINTS, '2026-11-29.2');
+  expect(points.map((point) => point.pointId)).toEqual([
+    'ST-01', 'ST-03', 'N-ST-01', 'N-ST-02', 'N-ST-03', 'N-ST-04', 'N-ST-05', 'N-ST-06',
+  ]);
+  for (const point of points.slice(2)) {
+    expect(point.sharedPointId).toBe(point.pointId);
+    expect(point.walls.map((wall) => wall.direction.slice(-1))).toEqual(['X', 'Y']);
+  }
+  expect(t6SurveyPoints(FIELD_SURVEY_POINTS, '2026-11-25.1')).toBe(FIELD_SURVEY_POINTS);
+});
 
 test('T4 keeps route priorities and the additional F1-CR-0044 points', () => {
   const points = FIELD_FINGERPRINT_GRID.filter((point) => FIELD_ROUTE_MAKEUP_POINT_IDS.has(point.fpId));
