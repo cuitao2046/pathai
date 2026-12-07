@@ -111,7 +111,7 @@ def _rules(report):
 
 
 def test_green_report_has_no_errors(tmp_path: Path):
-    # 期望值随真实台账走（2026-11-07 起 56 枚），不写死数量。
+    # 期望值随真实台账走（现行 24 枚，2026-11-29），不写死数量。
     expected = len(json.loads(PLANNED.read_text(encoding="utf-8"))["beacons"])
     report = _validate(tmp_path)
     assert report["summary"]["planned"] == expected
