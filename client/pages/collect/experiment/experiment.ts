@@ -675,7 +675,8 @@ Page({
     });
   },
   closePointMenu(): void {
-    this.setData({ selectedPointId: '', selectedCoords: '', selectedPlacementIssue: '', selectedWalls: [] });
+    this.setData({ selectedPointId: '', selectedCoords: '', selectedPlacementSummary: '',
+      selectedPlacementIssue: '', selectedWalls: [] });
     this.pointMap?.requestDraw();
   },
   drawPointMap(ctx: WechatMiniprogram.CanvasRenderingContext.CanvasRenderingContext2D,
