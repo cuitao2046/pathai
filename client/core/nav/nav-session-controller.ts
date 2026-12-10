@@ -61,12 +61,6 @@ const OVERVIEW_MAX_WAIT_MS = 30_000;
 const ELEVATOR_PAUSE_RADIUS_M = 3.0;
 /** 目标楼层连续可信估计次数：避免电梯内跨层信号抖动导致误恢复。 */
 const ELEVATOR_RESUME_HITS = 2;
-/**
- * 同一句 relocalizing 安全提示的最小重播间隔。
- * 定位质量在可信/不可信之间来回跳时，服务端每拍都会下发 relocalizing，
- * 不做间隔就会把同一段音频连播多次，用户感知为"一直提示信号不稳定"。
- */
-const RELOCALIZE_REPEAT_MS = 30_000;
 
 /**
  * 建会话专用超时（其余接口仍走默认 10s 快失败）。
@@ -125,10 +119,6 @@ export class NavSessionController {
   /** 幂等创建暂存：失败重试复用（key + 冻结 body）。 */
   private pendingIdempotencyKey: string | null = null;
   private frozenCreateBody: CreateSessionRequest | null = null;
-  /** 最近一次 relocalizing 安全提示：recovering 态回前台时重播用。 */
-  private lastRelocalizeText: string | null = null;
-  /** 最近一次真正播放 relocalizing 的时间戳：同一句安全提示的最小重播间隔。 */
-  private lastRelocalizePlayedAt = 0;
   /**
    * 概要播报窗口：为 true 时冻结定位上报。
    * 仅延迟 startNavigating 不够——standby 拍仍会经 handleEstimate 上报，
@@ -351,7 +341,6 @@ export class NavSessionController {
     this.currentRoute = data.route;
     this.sessionSeq = 0;
     this.lastConfidence = 0;
-    this.lastRelocalizeText = null;
     this.tracker.reset();
     this.resetElevatorState();
     this.prefetchRouteTexts(data.route);
@@ -740,29 +729,14 @@ export class NavSessionController {
       log.info('回前台：电梯暂停中，等待目标楼层信标');
       return;
     }
-    // 重播：active 重播当前转向指令；recovering 重播安全提示（不播旧方向）
+    // 重播：active 重播当前转向指令；recovering 只保持 HUD 文案，不出声。
     if (this.machine.state === 'active') {
       this.armSilenceTimer();
       const replay = this.tracker.replayText();
       if (replay !== null) {
         this.opts.speech.enqueue(replay, 'normal', null, 'nav:foreground-replay');
       }
-    } else if (this.machine.state === 'recovering' && this.lastRelocalizeText !== null) {
-      // 回前台由用户主动触发，不受冷却限制：停在外面很久再回来必须能听到当前状态
-      const context = { sessionId: query.sessionId, sequence: this.sessionSeq };
-      log.info('nav_relocalize_foreground_replay', context);
-      this.opts.speech.enqueueClip('nav-relocalizing', 'safety', 'nav:foreground-relocalize', context);
     }
-  }
-
-  /** 领取一次 relocalizing 播报额度：冷却窗口内返回 false（不出声）。 */
-  private claimRelocalizeSlot(): boolean {
-    const now = Date.now();
-    if (now - this.lastRelocalizePlayedAt < RELOCALIZE_REPEAT_MS) {
-      return false;
-    }
-    this.lastRelocalizePlayedAt = now;
-    return true;
   }
 
   /** 结束会话（API-09）；客户端只发送用户/系统原因，从不发送 arrived。 */
@@ -968,22 +942,15 @@ export class NavSessionController {
       return;
     }
     if (data.event === 'relocalizing') {
-      // 仅在刚进入 recovering 时播报一次，避免持续重播
+      // 仅在刚进入 recovering 时刷新一次文案，避免持续回调。
       if (prevState !== 'recovering' && this.machine.state === 'recovering') {
-        const context = { sessionId: data.sessionId, sequence: data.processedSequence };
-        const text = data.instruction?.text ?? '正在重新定位，请原地稍候。';
-        this.lastRelocalizeText = text;
         this.opts.onInstruction?.(data.instruction);
-        // 定位不足/信号不稳定是固定安全文案，走本地离线音频，避免弱网时 TTS 失败。
-        if (!this.claimRelocalizeSlot()) {
-          log.info('nav_relocalize_suppressed', { ...context, reason: 'cooldown' });
-          return; // 冷却窗口内：状态和文案已更新，但不重复出声
-        }
-        if (data.instruction?.action === 'relocalize') {
-          this.opts.speech.enqueueClip('nav-relocalizing', 'safety', 'nav:relocalizing', context);
-        } else {
-          this.opts.speech.enqueue(text, 'safety', null, 'nav:relocalizing', context);
-        }
+        // 2026-12-09 定案：定位不稳定只做 HUD 文字提示，不再播报 nav-relocalizing
+        // 音频（含冷却节流与回前台重播），避免行走中频繁语音打断。
+        log.info('nav_relocalize_text_only', {
+          sessionId: data.sessionId,
+          sequence: data.processedSequence,
+        });
       }
       return;
     }

@@ -1038,7 +1038,7 @@ describe('NavSessionController 会话编排', () => {
     expect(h.controller.state).toBe('active');
   });
 
-  it('首次 relocalizing：safety 播报一次 + 保持采集 + 状态 recovering；再次进入不重播', async () => {
+  it('首次 relocalizing：只更新文字不出声 + 保持采集 + 状态 recovering', async () => {
     const h = makeHarness();
     await h.controller.createSession({ placeId: 'p1', name: '图书馆', floorId: '1' }, ORIGIN);
     let updates = 0;
@@ -1068,15 +1068,15 @@ describe('NavSessionController 会话编排', () => {
     await flush();
     expect(h.controller.state).toBe('recovering');
     expect(h.pipeline.calls).toEqual(['startNavigating']); // recovering 不停止采集
-    expect(h.clips.played).toContain('nav-relocalizing');
+    expect(h.clips.played).not.toContain('nav-relocalizing'); // 只出文字，不播音频
 
-    // 第二拍仍 recovering：新 instructionId 但不重复播报
+    // 第二拍仍 recovering：新 instructionId 但同样不出声
     h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-2' });
     await flush();
-    expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(1);
+    expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(0);
   });
 
-  it('安全提示冷却期间仍取消旧方向，恢复后重新播报服务端确认的指令', async () => {
+  it('定位不稳定期间仍取消旧方向，恢复后重新播报服务端确认的指令', async () => {
     const h = makeHarness();
     await h.controller.createSession({ placeId: 'p1', name: '图书馆', floorId: '1' }, ORIGIN);
     let updates = 0;
@@ -1122,7 +1122,7 @@ describe('NavSessionController 会话编排', () => {
       await flush();
       // recovering → active → recovering：第二次进入不再出声
       expect(h.states).toEqual(['active', 'recovering', 'active', 'recovering']);
-      expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(1);
+      expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(0);
       expect(h.tts.stopCount).toBe(stopCount + 1);
 
       now += 31_000;
@@ -1131,8 +1131,8 @@ describe('NavSessionController 会话编排', () => {
       expect(h.tts.spoken.slice(beforeRecovery)).toEqual([INSTR_1.text, INSTR_1.text]);
       h.controller.handleEstimate({ ...ESTIMATE_RELIABLE, estimateId: 'loc-5' });
       await flush();
-      // 冷却窗口过期后允许再提示一次
-      expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(2);
+      // 无冷却概念后仍不出声：整个会话不播 relocalizing 音频
+      expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(0);
     } finally {
       clock.mockRestore();
     }
@@ -1497,7 +1497,7 @@ describe('NavSessionController 会话编排', () => {
     expect(h.ended).toHaveLength(0);
   });
 
-  it('recovering 态回前台：恢复采集并重播安全提示（不播旧方向指令）', async () => {
+  it('recovering 态回前台：恢复采集且不播安全提示音频（不播旧方向指令）', async () => {
     const h = makeHarness();
     await h.controller.createSession({ placeId: 'p1', name: '图书馆', floorId: '1' }, ORIGIN);
     wxStub.__requestResponder = (options) => {
@@ -1537,7 +1537,8 @@ describe('NavSessionController 会话编排', () => {
 
     expect(h.controller.state).toBe('recovering');
     expect(h.pipeline.calls).toEqual(['startNavigating', 'stop', 'startNavigating']);
-    expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(2);
+    // 回前台不再重播安全提示音频（定位不稳定只保留 HUD 文字）
+    expect(h.clips.played.filter((c) => c === 'nav-relocalizing')).toHaveLength(0);
     expect(h.tts.spoken.filter((t) => t === '沿走廊直行 5 米。')).toHaveLength(1); // 不回放旧方向
   });
 
