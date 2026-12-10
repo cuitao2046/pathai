@@ -107,7 +107,7 @@
 
     <!-- 第 4 颗：现场采集工具（设置页开关控制显隐，导航中隐藏）。
          结构与交互同楼层菜单——触发键右侧横向展开采集候选（静态标定 /
-         网格指纹 / 对数等距 / 蓝牙部署）；隐藏时整颗移除，前三颗的间距与圆角不受影响 -->
+         网格指纹 / 对数等距 / 蓝牙部署 / 路线点位）；隐藏时整颗移除，前三颗的间距与圆角不受影响 -->
     <view
       class="collect-menu {{collectMenuOpen ? 'collect-menu--open' : ''}}"
       wx:if="{{collectEntry && !navActive}}"
@@ -122,6 +122,12 @@
         aria-expanded="{{collectMenuOpen}}"
       ><view class="zoom-face collect-current" style="width:{{toolBtnWidth}}rpx">采集</view></view>
       <view class="collect-options" wx:if="{{collectMenuOpen}}">
+        <view
+          class="zoom-hit"
+          aria-role="button"
+          bindtap="onGoCollectRoutePoints"
+          aria-label="打开 T8 和 T9 路线点位"
+        ><view class="zoom-face collect-pill" style="width:{{collectOptWidth}}rpx">路线点位</view></view>
         <view
           class="zoom-hit"
           aria-role="button"

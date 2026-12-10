@@ -312,7 +312,7 @@ B 把判定简化为"箭头是否朝上"，是最省认知的对齐编码，也�
 ### 5.9 朝向数据源去罗盘化改造（2026-12-05 修订，覆盖 §5.4 降级链）
 
 - 导航行进方向不再使用罗盘（`wx.startCompass`/`onCompassChange`）参与任何判定；罗盘仅在采集段作静默诊断记录。
-- 新方向链路：①导航开始时人工对准首段路线（手机顶部朝行进方向，基准角=首段路线方向）；②陀螺仪（deviceMotion `alpha`）积分相对转角，EMA α=0.15 平滑沿用；③每次可信定位更新时用「当前位置→路线下一段」的几何方向重锚基准角，周期性清零陀螺漂移。
+- 导航开始时人工对准首段路线，手机顶部朝行进方向。陀螺仪（deviceMotion `alpha`）积分相对转角，使用 EMA α=0.15 平滑。定位更新和重规划刷新箭头的目标方向，手机朝向继续沿用陀螺追踪值。
 - 对外行为不变：`arrowAngle = routeBearing − heading`、偏离 >30° 持续 2s 警示与 ≥5s 节流播报、对齐短振与语音，均改用新 heading；陀螺不可用时隐藏箭头并语音提示（原方案 3 行为保留）。
 - `bearingBetween` 修复：`atan2(dx, -dy)` 在 +Y=北约定下恒差 180°（测试钉死 −Y=北，与 floor-map-viewport、后端 `target_bearing_deg` 矛盾）→ 改为北基 `atan2(dx, dy)`，翻转 `nav-arrow-angle.test.ts` 对应断言；`uturn-detection` 同源差值比较不受影响。
 - 删除设置页「罗盘朝向偏移」（headingOffset）设置项、`applyHeadingOffset` 调用点与两点法标定说明——新链路 heading 出生即地图系，无需换算；`docs/24`/`docs/26` 同步。

@@ -1,6 +1,5 @@
 import { RouteHeadingTracker } from '../core/a11y/route-heading-tracker';
-
-/** §5.9 去罗盘化方向追踪器：人工对准 + 陀螺相对积分 + 路线重锚。 */
+import { arrowAngle, deviationOfArrow } from '../core/a11y/nav-arrow-angle';
 
 describe('RouteHeadingTracker', () => {
   it('未锚定时不产出 heading（等路线锚定）', () => {
@@ -38,17 +37,21 @@ describe('RouteHeadingTracker', () => {
     expect(tracker.updateMotion(358, 100)).toBeCloseTo(355.6, 5);
   });
 
-  it('重锚直接取路线几何方向，并作废旧陀螺基准', () => {
+  it('原地转身后的定位和重规划保留陀螺朝向与相对方向', () => {
     const tracker = new RouteHeadingTracker();
     tracker.anchor(0);
-    tracker.updateMotion(340, 0); // 首帧建基准，heading 仍 0
-    tracker.updateMotion(330, 100); // 顺时针 10° → 积分基准 10
-    tracker.anchor(180); // 可信定位更新 → 重锚（显示值直接跳到路线方向）
-    expect(tracker.heading).toBe(180);
-    // 重锚后 alpha 基准重建：首帧不产生增量。
-    expect(tracker.updateMotion(300, 200)).toBe(180);
-    // 顺时针 10°：基准 190，显示值 EMA 一步 181.5。
-    expect(tracker.updateMotion(290, 300)).toBeCloseTo(181.5, 5);
+    tracker.updateMotion(350, 0);
+    tracker.updateMotion(260, 100);
+    const afterTurn = tracker.updateMotion(260, 200)!;
+    // 原地保持朝向时，定位更新无法清除偏离。
+    expect(deviationOfArrow(arrowAngle(0, afterTurn))).toBeGreaterThan(15);
+    tracker.anchor(0);
+    expect(tracker.heading).toBe(afterTurn);
+    // 重规划可改变路线方向，仍使用同一手机朝向。
+    tracker.anchor(180);
+    expect(arrowAngle(180, tracker.heading!)).toBeCloseTo(180 - afterTurn);
+    // 保留上一帧 alpha，下一次转动继续积分。
+    expect(tracker.updateMotion(250, 300)).toBeCloseTo(afterTurn + (100 - afterTurn) * 0.15);
   });
 
   it('EMA 平滑与静止冻结沿用：静止 1s 内 ±3° 内抖动不跟随', () => {
@@ -66,5 +69,7 @@ describe('RouteHeadingTracker', () => {
     expect(tracker.heading).toBeNull();
     expect(tracker.anchored).toBe(false);
     expect(tracker.updateMotion(90, 0)).toBeNull();
+    tracker.anchor(180);
+    expect(tracker.heading).toBe(180);
   });
 });

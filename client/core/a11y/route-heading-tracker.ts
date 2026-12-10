@@ -7,8 +7,7 @@
  * ② 陀螺积分：deviceMotion `alpha` 的相对转角累加（取最短弧；wx/HTML5 约定
  *    顺时针旋转 alpha 递减，故 heading 增量取 −Δalpha），EMA 平滑与静止冻结沿用
  *    HeadingSmoother；
- * ③ 路线重锚：每次可信定位更新时用「当前位置→路线下一段」的几何方向直接重锚
- *    基准角，周期性清零陀螺漂移（原地在两帧定位间转身会被下次重锚校正，按 spec 接受）。
+ * ③ 定位与重规划更新路线方向，手机朝向继续由陀螺追踪。
  *
  * heading 语义：地图系北基顺时针（0°=+Y 北），出生即地图系，无需罗盘偏移换算。
  */
@@ -31,11 +30,12 @@ export class RouteHeadingTracker {
     return this.base !== null;
   }
 
-  /** 路线重锚：基准角直接取路线几何方向，平滑状态同步复位（重锚即真值）。 */
+  /** 首次有路线方向时初始化，后续路线方向变化不覆盖已追踪的手机朝向。 */
   anchor(bearingDeg: number): void {
+    if (this.anchored) {
+      return;
+    }
     this.base = normalizeDeg(bearingDeg);
-    this.lastAlpha = null; // 旧 alpha 基准作废，下一帧从 0 增量起算
-    this.smoother.reset();
     this.display = this.base;
   }
 

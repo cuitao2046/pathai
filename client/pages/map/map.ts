@@ -1677,7 +1677,7 @@ Page({
 
   /**
    * 启动方向追踪（§5.9 去罗盘化）：只监听陀螺（deviceMotion alpha），
-   * 不触碰罗盘。基准角由 anchorHeading() 按路线几何方向锚定。
+   * 不触碰罗盘。初始基准角由 initializeHeading() 按路线几何方向设定。
    */
   startHeading(): void {
     if (this.headingTracker !== null) {
@@ -1712,7 +1712,7 @@ Page({
       fail: () => this.onHeadingUnavailable(),
     });
     // 人工对准：导航开始时基准角 = 首段路线方向（手机顶部朝行进方向）。
-    this.anchorHeading();
+    this.initializeHeading();
   },
 
   stopHeading(): void {
@@ -1731,13 +1731,12 @@ Page({
   },
 
   /**
-   * 路线重锚（§5.9）：基准角取「当前位置→路线下一段」的几何方向；
-   * 无可信位置时退化为首段路线方向（导航开始的人工对准基准）。
-   * 路线未就绪时不动作，等 onRoute / 下一次可信定位再锚定。
+   * 用当前位置的路线方向初始化手机朝向，无位置时取首段。
+   * 路线未就绪时，等路线或定位更新后再尝试初始化。
    */
-  anchorHeading(): void {
+  initializeHeading(): void {
     const tracker = this.headingTracker;
-    if (tracker === null) {
+    if (tracker === null || tracker.anchored) {
       return;
     }
     const pos = this.navPosition;
@@ -1977,6 +1976,14 @@ Page({
     wx.navigateTo({
       url: '/pages/collect/deployment/deployment',
       fail: (err) => log.warn('navigateTo collect/deployment 失败', JSON.stringify(err)),
+    });
+  },
+
+  onGoCollectRoutePoints(): void {
+    this.setData({ collectMenuOpen: false });
+    wx.navigateTo({
+      url: '/pages/collect/experiment/experiment?task=NV',
+      fail: (err) => log.warn('navigateTo collect/experiment 失败', JSON.stringify(err)),
     });
   },
 
@@ -3202,7 +3209,7 @@ Page({
         this.stopTurnHaptics(); // 新路线：旧转弯的逼近节拍立即作废，等新指令重新装载
         this.updateRemainingDistance(); // 路线就绪：按当前位置刷新剩余距离
         this.requestDraw(); // 导航视觉：重绘路线（REQ-NAV 展示层）
-        this.anchorHeading(); // §5.9：新路线基准角按新路线重锚（首段方向人工对准）
+        this.initializeHeading();
         this.updateArrow(); // 路线就绪后按当前位置算箭头方向
       },
       // 每次更新都刷新 HUD 的当前指令（此前只在 onRoute 里写 segments[0]，
@@ -3303,7 +3310,7 @@ Page({
       };
       this.navConfidence = estimate.confidence;
       this.followPosition();
-      this.anchorHeading(); // §5.9：可信定位更新 → 路线重锚，周期性清零陀螺漂移
+      this.initializeHeading();
       this.updateArrow(); // 可信位置更新 → 重算当前折线段方向
       this.syncTurnHaptics(); // 1s 一拍：刷新到当前转弯的剩余沿线距离（两次上报之间由节拍器外推）
       this.updateRemainingDistance(); // HUD 剩余距离随定位动态更新

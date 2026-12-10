@@ -26,6 +26,23 @@ export interface SharedFieldSurveyPoint extends Omit<FieldSurveyPoint, 'purpose'
   checkpointId?: string;
 }
 
+export const T9_SURVEY_MAP_VERSION = '2026-11-29.2';
+export const T9_CHECKPOINT: FieldSurveyPoint = {
+  pointId: 'UT-01', floorId: '1', truth: [-68.300, -20.546], scene: 'uturn_checkpoint',
+  purpose: 'checkpoint', uturnCheckpoint: true,
+  walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 26.14 },
+    { id: 'F1-W-0025', direction: '+Y', distanceM: 1.05 }],
+};
+
+export const T9_PLACEMENT_MARKERS: FieldSurveyPoint[] = [
+  { ...T9_CHECKPOINT, pointId: 'T9-START', truth: [-63.30, -20.546],
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 21.14 },
+      { id: 'F1-W-0025', direction: '+Y', distanceM: 1.05 }] },
+  { ...T9_CHECKPOINT, pointId: 'T9-STOP', truth: [-75.00, -20.546],
+    walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 32.84 },
+      { id: 'F1-W-0024', direction: '+Y', distanceM: 1.05 }] },
+];
+
 export function expandFieldSurveyPoints(points: readonly SharedFieldSurveyPoint[]): FieldSurveyPoint[] {
   return points.flatMap(({ calibrationId, checkpointId, ...point }) => {
     const sharedPointId = point.pointId;

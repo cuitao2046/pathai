@@ -35,8 +35,15 @@
         <view wx:if="{{taskIndex === 1 && !trial && fpBuildHint}}" class="muted" aria-live="polite">{{fpBuildHint}}</view>
         <button wx:if="{{taskIndex >= 3}}" class="primary" disabled="{{busy || needsRetry || !points.length}}" bindtap="onStart">开始路线</button>
       </view>
-      <view wx:if="{{taskIndex < 3}}" class="panel point-map-panel">
-        <view class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text><text wx:if="{{taskIndex === 1}}" class="muted">灰点：覆盖不足/参照待确认</text></view>
+      <view class="panel point-map-panel">
+        <view wx:if="{{taskIndex < 3}}" class="row point-map-caption"><text>{{points.length ? '点选地图上的采集点' : '暂无可采集点'}}</text><text class="muted">绿点已完成</text><text wx:if="{{taskIndex === 1}}" class="muted">灰点：覆盖不足/参照待确认</text></view>
+        <view wx:else class="row point-map-caption">
+          <text>路线放样点</text>
+          <picker wx:if="{{routeMapPoints.length}}" mode="selector" range="{{routeMapPoints}}" range-key="pointId" bindchange="onRoutePointPick">
+            <view class="select">按编号选点 ▾</view>
+          </picker>
+          <text wx:else class="muted">当前地图暂无点位</text>
+        </view>
         <view class="point-map-wrap">
           <canvas type="2d" id="experimentPointMap" class="point-map"
             catchtouchstart="onMapTouchStart" catchtouchmove="onMapTouchMove"
@@ -52,26 +59,27 @@
             class="{{mapFloor === item.floorId ? 'primary' : 'secondary'}}">{{item.displayName}}</button>
         </view>
       </view>
-      <view wx:if="{{taskIndex < 3 && selectedPointId}}" class="point-menu">
+      <view wx:if="{{selectedPointId}}" class="point-menu">
         <view class="row"><text class="point-menu-title">{{selectedPointId}}</text>
           <button class="point-menu-close" bindtap="closePointMenu">关闭</button></view>
         <view wx:if="{{selectedCoords}}" class="muted">坐标 {{selectedCoords}}</view>
+        <view wx:if="{{selectedPlacementSummary}}">{{selectedPlacementSummary}}</view>
         <view wx:if="{{selectedPlacementIssue}}" class="muted">现场提示：{{selectedPlacementIssue}}</view>
         <view wx:for="{{selectedWalls}}" wx:for-index="wallIndex" wx:key="label" class="row point-wall">
           <text class="{{wallIndex === 0 ? 'wall-a' : 'wall-b'}}">{{wallIndex === 0 ? 'A' : 'B'}} · {{item.label}}</text>
           <text>{{item.distanceM ? item.distanceM + ' m' : 'N/A'}}</text>
         </view>
         <view wx:if="{{!selectedWalls.length}}" class="muted">该点暂无测距参考墙</view>
-        <view wx:if="{{directionProgress}}" class="muted" aria-live="polite">{{directionProgress}}</view>
+        <view wx:if="{{taskIndex < 3 && directionProgress}}" class="muted" aria-live="polite">{{directionProgress}}</view>
         <view wx:if="{{selectedPointComplete && taskIndex === 1}}" class="muted">该点四向已完成，可重新采集一轮；建库时同朝向取最新一轮。</view>
-        <view class="row point-menu-actions">
+        <view wx:if="{{taskIndex < 3}}" class="row point-menu-actions">
           <button class="primary" disabled="{{busy || needsRetry || (selectedPointComplete && taskIndex !== 1)}}" bindtap="onStart">
             {{selectedPointComplete ? (taskIndex === 1 ? '重新采集' : '已完成') : directionCompleted > 0 ? '继续补采' : '开始采集'}}
           </button>
           <button class="secondary" disabled="{{busy || selectedPointComplete}}" bindtap="onSkip">跳过此点</button>
         </view>
       </view>
-      <view wx:if="{{taskIndex < 3 && selectedPointId}}" class="point-menu-space" />
+      <view wx:if="{{selectedPointId}}" class="point-menu-space" />
       <view wx:if="{{taskIndex === 0 && !trial && planIndex >= 0}}" class="panel">
         <view class="section-title">定位常量计算</view>
         <view class="calibration-row muted"><text>参数</text><text>默认值（A）</text><text>现场拟合值（B）</text></view>

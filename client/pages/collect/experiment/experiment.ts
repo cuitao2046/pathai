@@ -21,7 +21,10 @@ import {
   type FrozenFieldConfig, type SegmentSummary,
 } from '../../../core/collection/field-experiment';
 import { armFieldNavigation, takeFieldNavigation } from '../../../services/field-navigation';
-import { expandFieldSurveyPoints, FIELD_SURVEY_POINTS, t6SurveyPoints } from '../../../data/field-survey-points';
+import {
+  expandFieldSurveyPoints, FIELD_SURVEY_POINTS, T9_CHECKPOINT, T9_PLACEMENT_MARKERS,
+  T9_SURVEY_MAP_VERSION, t6SurveyPoints, type FieldSurveyPoint,
+} from '../../../data/field-survey-points';
 import { FIELD_FINGERPRINT_GRID, FIELD_ROUTE_MAKEUP_POINT_IDS } from '../../../data/field-fingerprint-grid';
 import { missingSurveyBaselines, nextSurveyVersion, surveyCoordinates, surveyOffset, surveyReferences, surveyRouteWallOffset, type SurveyReference } from
   '../../../core/collection/survey-coordinates';
@@ -69,6 +72,7 @@ interface Candidate {
   /** 仅 T4 指纹网格点携带：某一轴改用门洞墙面参照（灰显），由现场决定采集或跳过。 */
   referenceReview?: boolean;
   measurementWalls?: MeasurementWall[];
+  placementSummary?: string;
 }
 interface MeasurementWall {
   id: string; label: string; distanceM: number;
@@ -104,6 +108,12 @@ function publishedMeasurementWalls(point: SurveyPoint): MeasurementWall[] {
     return { id, label: name, distanceM, hit };
   });
 }
+function surveyCandidate(point: FieldSurveyPoint, placementSummary?: string): Candidate {
+  const [x, y] = point.truth;
+  return { pointId: point.pointId, floorId: point.floorId, x, y, sharedPointId: point.sharedPointId,
+    references: surveyReferences({ x, y }, point.walls, point.routeReference), placementSummary };
+}
+
 function candidates(task: FieldTask): Candidate[] {
   if (task === 'FP') {
     return [...FIELD_FINGERPRINT_GRID].sort((a, b) => Number(b.isBase2m) - Number(a.isBase2m))
@@ -114,12 +124,46 @@ function candidates(task: FieldTask): Candidate[] {
   const purpose = task === 'CAL' ? 'calibration' : task === 'ST' ? 'static_test' : 'checkpoint';
   const shared = appContext.map.fieldSurveyPoints;
   const mapPoints = shared.length ? expandFieldSurveyPoints(shared) : FIELD_SURVEY_POINTS;
-  const points = task === 'ST' ? t6SurveyPoints(mapPoints, appContext.map.mapVersion) : mapPoints;
+  const mapVersion = appContext.map.mapVersion;
+  const points = task === 'UT' && mapVersion === T9_SURVEY_MAP_VERSION ? [T9_CHECKPOINT] :
+    task === 'ST' ? t6SurveyPoints(mapPoints, mapVersion) : mapPoints;
   return points.filter((p) => p.purpose === purpose && !p.arrivalReference &&
       (task === 'UT' ? !!p.uturnCheckpoint : !p.uturnCheckpoint))
-    .map((p) => ({ pointId: p.pointId, floorId: p.floorId, x: p.truth[0], y: p.truth[1],
-      sharedPointId: p.sharedPointId,
-      references: surveyReferences({ x: p.truth[0], y: p.truth[1] }, p.walls, p.routeReference) }));
+    .map((point) => surveyCandidate(point));
+}
+
+const routePointSummaries: Record<string, string> = {
+  'CP-01': 'T8 起点', 'CP-03': '第一转角 · 北来转向西', 'CP-06': '第二转角 · 东来转向南',
+  'UT-01': 'T9 逆行打点线', 'T9-START': 'T9 设计起点 · 开始导航后向西走',
+  'T9-STOP': 'T9 无提示停止线',
+};
+
+function routePlacementPoints(task: 'NV' | 'UT', published: readonly SurveyPoint[]): Candidate[] {
+  const mapVersion = appContext.map.mapVersion;
+  const currentT9 = task === 'UT' && mapVersion === T9_SURVEY_MAP_VERSION;
+  const confirmed = currentT9 ? published.filter(isCurrentT9Survey) : published;
+  const points = confirmed.length ? confirmed.map((point) => ({
+    ...point, measurementWalls: publishedMeasurementWalls(point),
+  })) : candidates(task);
+  const result = points.map((point) => ({ ...point,
+    placementSummary: routePointSummaries[point.pointId] ?? 'T8 路线检查点' }));
+  if (currentT9) {
+    const [start, stop] = T9_PLACEMENT_MARKERS;
+    return [surveyCandidate(start, routePointSummaries[start.pointId]), ...result,
+      surveyCandidate(stop, routePointSummaries[stop.pointId])];
+  }
+  if (task === 'NV') {
+    const shared = appContext.map.fieldSurveyPoints;
+    const arrival = (shared.length ? shared : FIELD_SURVEY_POINTS).find((point) => point.arrivalReference);
+    if (arrival) {
+      const point = mapVersion === T9_SURVEY_MAP_VERSION && arrival.pointId === 'CP-END'
+        ? { ...arrival, routeReference: undefined,
+          walls: [{ id: 'F1-W-1209', direction: '+X', distanceM: 34 }, ...arrival.walls] }
+        : arrival;
+      return [...result, surveyCandidate({ ...point, purpose: 'checkpoint' }, 'T8 实际到达线 · 过线时确认到达')];
+    }
+  }
+  return result;
 }
 
 function planPointLimits(task: FieldTask): readonly [number, number] {
@@ -171,6 +215,11 @@ const applicableCalibration = (run: CalibrationRun | null): boolean =>
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const surveyDistances = (p: SurveyPoint): number[] => [p.distanceA, p.distanceB, p.checkA, p.checkB];
 const surveyRank = (p: SurveyPoint): number => p.surveyVersion === 'base' ? 0 : Number(p.surveyVersion?.slice(1) ?? -1);
+
+function isCurrentT9Survey(point: SurveyPoint): boolean {
+  return point.pointId === T9_CHECKPOINT.pointId &&
+    point.candidateX === T9_CHECKPOINT.truth[0] && point.candidateY === T9_CHECKPOINT.truth[1];
+}
 const DIRECTION_NAMES = { N: '北', E: '东', S: '南', W: '西' };
 /** §7.2 静态方位：+Y=北、+X=东（上=北示意与参照墙提示共用）。 */
 const ORIENTATION_WALL_DIRECTIONS: Record<string, string> = { N: '+Y', E: '+X', S: '-Y', W: '-X' };
@@ -181,6 +230,7 @@ Page({
     loading: true, allowed: false, demo: appContext.dataSource === 'mock', issue: '',
     day: fieldDay(), plans: [] as FieldPlan[], planLabels: [] as string[],
     planIndex: -1, trial: false, points: [] as Candidate[], pointLabels: [] as string[],
+    routeMapPoints: [] as Candidate[], selectedPlacementSummary: '',
     pointIndex: 0, progressText: '', pending: 0, busy: false,
     phase: 'idle' as 'idle' | 'prepare' | 'record', remaining: '', frames: 0, checkpointText: '',
     directionProgress: '', directionCompleted: 0,
@@ -390,7 +440,7 @@ Page({
 
   syncPointMap(): void {
     const show = !this.disposed && this.data.allowed && this.data.tab === 0
-      && this.data.phase === 'idle' && this.data.taskIndex < 3;
+      && this.data.phase === 'idle';
     if (!show) {
       this.pointMapView = this.pointMap?.viewState() ?? this.pointMapView;
       this.pointMap?.destroy();
@@ -398,6 +448,10 @@ Page({
       return;
     }
     if (this.pointMap) {
+      const routeFloor = this.data.routeMapPoints[0]?.floorId;
+      if (routeFloor && !this.data.routeMapPoints.some((point) => point.floorId === this.pointMap?.floorId)) {
+        this.pointMap.setFloor(routeFloor);
+      }
       this.pointMap.refreshCanvasPosition();
       this.pointMap.requestDraw();
       return;
@@ -408,9 +462,9 @@ Page({
       callbacks: {
         onReady: () => {
           this.setData({ mapFloors: map.floorList, mapFloor: map.floorId });
-          const initial = this.data.points[0]?.floorId;
-          if (initial) map.setFloor(initial);
+          const initial = this.pointMapPoints()[0]?.floorId;
           if (this.pointMapView) map.restoreView(this.pointMapView);
+          if (initial && (!this.pointMapView || this.data.taskIndex >= 3)) map.setFloor(initial);
         },
         onTap: (_world, screen) => this.onPointMapTap(screen),
         onLongPress: () => {},
@@ -590,19 +644,35 @@ Page({
   onPointMapTap(screen: { x: number; y: number }): void {
     const vp = this.pointMap?.vp;
     if (!vp || this.data.busy || this.data.phase !== 'idle') return;
-    const hit = pickPointOnScreen(this.data.points.filter((point) => point.floorId === vp.floorId),
+    const hit = pickPointOnScreen(this.pointMapPoints().filter((point) => point.floorId === vp.floorId),
       (point) => point, vp, screen, 20);
     if (!hit) {
       this.closePointMenu();
       return;
     }
-    const { point } = hit;
+    this.inspectPoint(hit.point);
+  },
+  pointMapPoints(): Candidate[] {
+    return this.data.taskIndex < 3 ? this.data.points : this.data.routeMapPoints;
+  },
+  onRoutePointPick(event: WechatMiniprogram.PickerChange): void {
+    const point = this.data.routeMapPoints[Number(event.detail.value)];
+    if (point) {
+      this.pointMap?.setFloor(point.floorId);
+      this.inspectPoint(point);
+    }
+  },
+  inspectPoint(point: Candidate): void {
     // 正式计划路径的 points 来自发布清单（SurveyPoint），不含 placementIssue，按 ID 回查现场网格
     const fieldIssue = this.task() === 'FP'
       ? FIELD_FINGERPRINT_GRID.find((p) => p.fpId === point.pointId)?.placementIssue : undefined;
-    this.setData({ pointIndex: this.data.points.indexOf(point), selectedPointId: point.pointId,
+    this.setData({ ...(this.data.taskIndex < 3 ? { pointIndex: this.data.points.indexOf(point) } : {}),
+      selectedPointId: point.pointId, selectedPlacementSummary: point.placementSummary ?? '',
       selectedCoords: `${point.x}, ${point.y}`, selectedPlacementIssue: point.placementIssue ?? fieldIssue ?? '',
-      selectedWalls: measurementWalls(point) }, () => this.refreshProgress());
+      selectedWalls: measurementWalls(point) }, () => {
+      if (this.data.taskIndex < 3) this.refreshProgress();
+      else this.pointMap?.requestDraw();
+    });
   },
   closePointMenu(): void {
     this.setData({ selectedPointId: '', selectedCoords: '', selectedPlacementIssue: '', selectedWalls: [] });
@@ -610,7 +680,7 @@ Page({
   },
   drawPointMap(ctx: WechatMiniprogram.CanvasRenderingContext.CanvasRenderingContext2D,
     vp: NonNullable<CollectMapView['vp']>): void {
-    const points = this.data.points.filter((point) => point.floorId === vp.floorId);
+    const points = this.pointMapPoints().filter((point) => point.floorId === vp.floorId);
     const selected = points.find((point) => point.pointId === this.data.selectedPointId);
     if (selected) {
       drawReferenceWalls(ctx, vp, selected, appContext.map.floors[vp.floorId]?.geometry.walls ?? [],
@@ -678,8 +748,11 @@ Page({
     const plan = this.data.trial ? null : plans[planIndex];
     const points = this.data.trial ? candidates(this.task()) :
       (plan?.points ?? []).map((p) => ({ ...p, measurementWalls: publishedMeasurementWalls(p) }));
+    const task = this.task();
+    const routeMapPoints = task === 'NV' || task === 'UT' ? routePlacementPoints(task, plan?.points ?? []) : [];
     this.setData({ planIndex, planLabels: plans.map((p) => `${p.batch} · ${p.planId}`),
-      points, pointLabels: points.map((p) => p.pointId), pointIndex: 0, selectedPointId: '', selectedWalls: [] }, () => {
+      points, routeMapPoints, pointLabels: points.map((p) => p.pointId), pointIndex: 0,
+      selectedPointId: '', selectedPlacementSummary: '', selectedWalls: [] }, () => {
       this.refreshProgress(true);
       this.syncPointMap();
       void this.loadCalibrationPlan(plan?.task === 'CAL' ? plan.planId : '');
@@ -952,6 +1025,11 @@ Page({
       this.setData({ issue: '正式采集请选择今天的采集日期' }); return;
     }
     if (task === 'NV' || task === 'UT') {
+      if (task === 'UT' && this.mapVersion === T9_SURVEY_MAP_VERSION && plan &&
+          !plan.points.some(isCurrentT9Survey)) {
+        this.setData({ issue: '请在真值登记复核向东移后的 UT-01，并发布新版 T9 清单' });
+        return;
+      }
       const config = this.data.configs[this.data.configIndex];
       const method = this.methods()[this.data.methodIndex];
       const identity = appContext.getIdentity();
@@ -1246,6 +1324,12 @@ Page({
   },
   surveyRecords(): SurveyPoint[] {
     const records = (wx.getStorageSync(this.surveyKey()) || []) as SurveyPoint[];
+    if (this.task() === 'UT' && this.mapVersion === T9_SURVEY_MAP_VERSION) {
+      const drafts = records.filter(isCurrentT9Survey);
+      const published = this.matchingPlans()[0]?.points.find(isCurrentT9Survey);
+      return published && !drafts.some((point) => surveyRank(point) >= surveyRank(published))
+        ? [...drafts, published] : drafts;
+    }
     const shared = appContext.map.fieldSurveyPoints;
     if (this.surveyPoints.some((p) => p.sharedPointId)) {
       const aliases = new Map(shared.flatMap((p) => [p.pointId, p.calibrationId, p.checkpointId]
