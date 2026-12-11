@@ -13,6 +13,9 @@
  */
 import { HeadingSmoother, normalizeDeg, shortestDelta } from './nav-arrow-angle';
 
+/** 微信 wx.onDeviceMotionChange 的 alpha 是弧度 [0, 2π)；heading 全链路用度。 */
+const ALPHA_RAD_TO_DEG = 180 / Math.PI;
+
 export class RouteHeadingTracker {
   /** 基准角（地图系，北基顺时针）；null = 尚未锚定（等路线/可信定位）。 */
   private base: number | null = null;
@@ -39,12 +42,12 @@ export class RouteHeadingTracker {
     this.display = this.base;
   }
 
-  /** 陀螺回调：相对转角积分；未锚定时返回 null（调用方不推进箭头）。 */
-  updateMotion(alphaDeg: number, now: number): number | null {
+  /** 陀螺回调：接收 wx 弧度 alpha，相对转角积分；未锚定时返回 null（调用方不推进箭头）。 */
+  updateMotion(alphaRad: number, now: number): number | null {
     if (this.base === null) {
       return null;
     }
-    const alpha = normalizeDeg(alphaDeg);
+    const alpha = normalizeDeg(alphaRad * ALPHA_RAD_TO_DEG);
     if (this.lastAlpha !== null) {
       // 顺时针旋转（向右转）时 wx alpha 递减 → heading 增量取反。
       this.base = normalizeDeg(this.base - shortestDelta(this.lastAlpha, alpha));

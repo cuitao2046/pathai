@@ -5,6 +5,8 @@ mock 数据使用真实地图包 2026-10-25.1 的地点目录（56 地点）。
 """
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 URL = "/api/v1/intents/parse"
@@ -25,6 +27,22 @@ def _parse(client, headers, text: str, **overrides) -> dict:
     resp = client.post(URL, json=body, headers=headers)
     assert resp.status_code == 200, resp.text
     return resp.json()
+
+
+class TestLogRedaction:
+    """评审 §9：意图链路的 INFO/WARNING 日志不得落用户原始语音。"""
+
+    def test_raw_speech_not_written_to_logs(self, client, auth_headers, caplog):
+        secret = "去校医室"
+        with caplog.at_level(logging.INFO):
+            _parse(client, auth_headers, secret)
+        relevant = [
+            rec for rec in caplog.records
+            if rec.name in {"pathai_backend.routers.intent", "pathai_backend.semantic_intent"}
+        ]
+        assert relevant
+        assert all(secret not in rec.getMessage() for rec in relevant)
+        assert any("sha256:" in rec.getMessage() for rec in relevant)
 
 
 class TestAuthAndLookup:

@@ -15,6 +15,15 @@ function profileDuration(start: number | undefined, end: number | undefined): nu
   return typeof start === 'number' && typeof end === 'number' && start > 0 && end >= start ? end - start : null;
 }
 
+/**
+ * 日志只保留 origin + path：query 可能夹带用户语音转写的地点搜索词（?q=...）。
+ * 排障只需要确认目标接口与耗时，不需要把用户原文写进日志。
+ */
+export function urlForLog(url: string): string {
+  const end = url.search(/[?#]/);
+  return end === -1 ? url : url.slice(0, end);
+}
+
 export interface TransportResponse<T = unknown> {
   statusCode: number;
   header: Record<string, string>;
@@ -45,8 +54,8 @@ export function getHeader(header: Record<string, string>, name: string): string 
 
 export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<TransportResponse<T>> {
   return new Promise((resolve, reject) => {
-    // 现场排障依赖这一行：完整 URL 能直接确认「发没发出去、发到哪、耗时多久」。
-    // 不记录 header，避免敏感信息进日志。
+    // 现场排障依赖这一行：脱敏 URL 能确认「发没发出去、发到哪、耗时多久」。
+    // 不记录 query 与 header，避免用户原文和敏感信息进日志。
     const startedAt = Date.now();
     const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
     const trace = getHeader(opts.header ?? {}, FIELD_PLAN_TRACE_HEADER);
@@ -75,7 +84,7 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
             receivedBytes: profile?.receivedBytedCount ?? null,
           })}`);
         }
-        log.info(`${opts.method} ${opts.url} → ${res.statusCode} ${Date.now() - startedAt}ms`);
+        log.info(`${opts.method} ${urlForLog(opts.url)} → ${res.statusCode} ${Date.now() - startedAt}ms`);
         resolve({
           statusCode: res.statusCode,
           header: res.header ?? {},
@@ -97,7 +106,7 @@ export function request<B, T = unknown>(opts: TransportOptions<B>): Promise<Tran
           code: connectFailed ? 'CONNECT_FAILED' : timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
         })}`);
         log.warn(
-          `${opts.method} ${opts.url} 失败 ${Date.now() - startedAt}ms/${
+          `${opts.method} ${urlForLog(opts.url)} 失败 ${Date.now() - startedAt}ms/${
             timeoutMs
           }ms ${connectFailed ? 'CONNECT_FAILED' : timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR'} errMsg=${errMsg}`,
         );

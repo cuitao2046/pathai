@@ -34,7 +34,7 @@ from pathai_backend.schemas.common import (
 from pathai_backend.schemas.nav import RouteHazard, RouteInfo
 
 ROUTE_RULES_VERSION = "1.1.0"
-LOCATION_ALGORITHM_VERSION = "location-0.3"  # 0.3.3：(x,y,z) 三维联合解算 + z 先验
+LOCATION_ALGORITHM_VERSION = "location-0.3"  # spec 0.3.3 定义的算法版本串：(x,y,z) 三维联合解算 + z 先验
 #: 工程初始阈值（导航阈值冻结值：到达 2.0m / 转向提前 3.0m，见 docs/现场测试方案.md §3.4）。
 ORIGIN_MIN_CONFIDENCE = 0.5
 ARRIVAL_RADIUS_M = 2.0

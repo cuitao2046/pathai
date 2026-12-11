@@ -30,6 +30,7 @@ from src.voice_agent.skills.base import PlaceRef, SkillContext, SkillOutcome
 from src.voice_agent.skills.registry import get_skill
 
 from .config import Settings
+from .log_redaction import text_digest
 from .map_repository import PublishedMap
 from .schemas.common import IntentType, PlaceCandidate
 
@@ -183,13 +184,13 @@ class SemanticIntentService:
         # 零命中：把当前场所的可用地点清单交给模型按用途/功能理解（不是只给字面相近的）
         rows = _available_rows(text, published.pkg.places)
         logger.info(
-            "零命中候选清单 text=%r prompt_rows=%d names=%s",
-            text,
+            "零命中候选清单 text=%s prompt_rows=%d names=%s",
+            text_digest(text),
             len(rows),
             [row["name"] for row in rows][:12],
         )
         if not rows:
-            logger.warning("地点清单为空（地图未加载），直接回复未找到：text=%r", text)
+            logger.warning("地点清单为空（地图未加载），直接回复未找到：text=%s", text_digest(text))
             return SemanticAnswer(
                 intent=IntentType.UNKNOWN,
                 confidence=0.2,
@@ -198,7 +199,7 @@ class SemanticIntentService:
                 candidates=[],
                 response_text=_NOT_FOUND_TEXT,
             )
-        logger.info("语义兜底调用大模型 text=%r", text)
+        logger.info("语义兜底调用大模型 text=%s", text_digest(text))
         try:
             outcome = self._parser.parse(text, ctx, (), rows)
         except Exception as err:  # 兜底路径绝不能把异常抛给语音主流程
@@ -213,7 +214,7 @@ class SemanticIntentService:
             outcome.llm_ttft_ms,
         )
         if outcome.source != "llm" and outcome.degraded:
-            logger.warning("大模型不可用，继续沿用规则结果：text=%r", text)
+            logger.warning("大模型不可用，继续沿用规则结果：text=%s", text_digest(text))
             return None
 
         result = outcome.result
@@ -236,13 +237,13 @@ class SemanticIntentService:
         skill = get_skill(action_name)
         if skill is None:
             logger.warning(
-                "未知动作 text=%r action=%r intent=%s，按既定降级沿用规则结果",
-                text,
+                "未知动作 text=%s action=%r intent=%s，按既定降级沿用规则结果",
+                text_digest(text),
                 result.action,
                 result.intent_type,
             )
             return None
-        logger.info("命中动作注册表 action=%s text=%r", skill.name, text)
+        logger.info("命中动作注册表 action=%s text=%s", skill.name, text_digest(text))
 
         skill_ctx = SkillContext(
             text=text,
@@ -258,7 +259,7 @@ class SemanticIntentService:
             logger.warning("动作执行失败 action=%s err=%s，沿用规则结果", skill.name, err)
             return None
         if skill_outcome is None:
-            logger.info("动作 %s 未产出可用结果，沿用规则结果 text=%r", skill.name, text)
+            logger.info("动作 %s 未产出可用结果，沿用规则结果 text=%s", skill.name, text_digest(text))
             return None
         try:
             intent = IntentType(skill_outcome.intent)

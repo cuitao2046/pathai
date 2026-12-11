@@ -215,7 +215,7 @@ class Segment(BaseModel):
         if self.task in ("NV", "UT") and (self.method == "RAW" or not self.configId or not self.planId):
             raise ValueError("navigation must use a frozen method and approved plan")
         if self.task == "UT" and self.method not in ("B", "C", "advanced"):
-            raise ValueError("uturn experiment only supports methods B and C")
+            raise ValueError("uturn experiment only supports methods B, C and advanced")
         return self
 
 

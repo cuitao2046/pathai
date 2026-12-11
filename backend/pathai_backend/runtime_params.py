@@ -111,17 +111,18 @@ class RuntimeParams:
                         "标定库指针 %s 指向的参数版本不存在，定位将使用环境兜底值",
                         pointer.param_version,
                     )
-                    return
-                self._db_values = {
-                    "location_rssi_at_1m": row.rssi_at_1m,
-                    "location_path_loss_n": row.path_loss_n,
-                    "location_residual_reliable_m": row.residual_reliable_m,
-                    "location_residual_degraded_m": row.residual_degraded_m,
-                }
-                self._param_version = row.version
-                self._grid_version = row.grid_version
-                self._calibration_from_db = True
-                self._load_error = None
+                    # 不提前 return：导航阈值与定位参数互不依赖，下方 NavPolicy 仍须加载。
+                else:
+                    self._db_values = {
+                        "location_rssi_at_1m": row.rssi_at_1m,
+                        "location_path_loss_n": row.path_loss_n,
+                        "location_residual_reliable_m": row.residual_reliable_m,
+                        "location_residual_degraded_m": row.residual_degraded_m,
+                    }
+                    self._param_version = row.version
+                    self._grid_version = row.grid_version
+                    self._calibration_from_db = True
+                    self._load_error = None
             # 导航判定阈值与定位参数共用同一个覆盖层，二者互不依赖。
             nav = session.get(NavPolicy, DEFAULT_SITE_ID)
             if nav is not None:

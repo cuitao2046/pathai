@@ -11,6 +11,7 @@ from pathai_backend import auth, semantic_intent
 from pathai_backend.config import Settings
 from pathai_backend.errors import ApiError
 from pathai_backend.intent_parser import build_response_text, parse_intent
+from pathai_backend.log_redaction import text_digest
 from pathai_backend.map_repository import MapRepository
 from pathai_backend.routers.map import get_map_repository
 from pathai_backend.schemas.common import IntentType
@@ -47,8 +48,8 @@ def parse(
 
     parsed = parse_intent(body.text, list(published.pkg.places))
     logger.info(
-        "意图规则解析 text=%r intent=%s needs_clarification=%s action=%s",
-        body.text,
+        "意图规则解析 text=%s intent=%s needs_clarification=%s action=%s",
+        text_digest(body.text),
         parsed.intent.value,
         parsed.needs_clarification,
         parsed.action,
@@ -57,9 +58,9 @@ def parse(
     # 模糊命中已有候选：直接返回候选卡，不走大模型（避免额外延迟）
     if parsed.needs_clarification and parsed.candidates:
         logger.info(
-            "规则模糊命中 %d 项，直接返回候选卡（不走大模型）text=%r",
+            "规则模糊命中 %d 项，直接返回候选卡（不走大模型）text=%s",
             len(parsed.candidates),
-            body.text,
+            text_digest(body.text),
         )
 
     # 第一阶段语义兜底（docs/29）：仅零命中/位置直答时调用 LLM；
@@ -68,14 +69,14 @@ def parse(
     if parsed.intent is IntentType.QUERY_LOCATION or zero_hit:
         service = semantic_intent.get_semantic_service(settings)
         if service is None:
-            logger.warning("规则未命中但大模型未配置，沿用规则结果：text=%r", body.text)
+            logger.warning("规则未命中但大模型未配置，沿用规则结果：text=%s", text_digest(body.text))
         else:
-            logger.info("零命中/需澄清，转大模型：text=%r", body.text)
+            logger.info("零命中/需澄清，转大模型：text=%s", text_digest(body.text))
             answer = service.parse(body.text, published, body.location)
             if answer is not None:
                 logger.info(
-                    "大模型返回动作 text=%r intent=%s action=%s needs_clarification=%s",
-                    body.text,
+                    "大模型返回动作 text=%s intent=%s action=%s needs_clarification=%s",
+                    text_digest(body.text),
                     answer.intent.value,
                     answer.action,
                     answer.needs_clarification,
@@ -94,7 +95,7 @@ def parse(
                         else None
                     ),
                 )
-            logger.warning("大模型未接管，沿用规则结果：text=%r", body.text)
+            logger.warning("大模型未接管，沿用规则结果：text=%s", text_digest(body.text))
 
     return IntentParseResponse(
         intentId=f"intent_{uuid.uuid4().hex}",
